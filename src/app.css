@@ -62,7 +62,8 @@ button {
   cursor: pointer;
   transition:
     background-color var(--transition-fast),
-    color var(--transition-fast);
+    color var(--transition-fast),
+    transform 140ms var(--ease);
 }
 
 .btn:hover {
@@ -72,6 +73,7 @@ button {
 
 .btn:active {
   background: var(--press);
+  transform: scale(0.97);
 }
 
 .btn:disabled {
@@ -86,17 +88,19 @@ button {
 }
 
 .btn-primary:hover {
-  background: var(--accent);
+  background: var(--accent-hover);
   color: var(--on-accent);
-  filter: brightness(1.08);
 }
 
 .btn-primary:active {
-  background: var(--accent);
-  filter: brightness(0.94);
+  background: var(--accent-press);
+  color: var(--on-accent);
+  transform: scale(0.97);
 }
 
-.btn-danger:hover {
+.btn-danger:hover,
+.btn-danger:active {
+  background: var(--danger-soft);
   color: var(--danger);
 }
 
@@ -116,7 +120,9 @@ button {
   line-height: 1.5;
   padding: var(--space-3);
   resize: none;
-  transition: border-color var(--transition-fast);
+  transition:
+    border-color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .field::placeholder {
@@ -126,6 +132,7 @@ button {
 .field:focus {
   outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 kbd {
@@ -136,16 +143,16 @@ kbd {
   font-variant-numeric: tabular-nums;
 }
 
-::-webkit-scrollbar {
+:root[data-marginalia-mode='review'] ::-webkit-scrollbar {
   width: 10px;
   height: 10px;
 }
 
-::-webkit-scrollbar-track {
+:root[data-marginalia-mode='review'] ::-webkit-scrollbar-track {
   background: transparent;
 }
 
-::-webkit-scrollbar-thumb {
+:root[data-marginalia-mode='review'] ::-webkit-scrollbar-thumb {
   background: var(--rule-2);
   border: 3px solid transparent;
   border-radius: 999px;

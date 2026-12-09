@@ -77,6 +77,7 @@
     padding: 2px;
     border-radius: var(--radius);
     background: var(--hover);
+    box-shadow: inset 0 0 0 1px var(--rule);
   }
 
   .segmented button {
@@ -91,17 +92,23 @@
     cursor: pointer;
     transition:
       background-color var(--transition-fast),
-      color var(--transition-fast);
+      color var(--transition-fast),
+      box-shadow var(--transition-fast),
+      transform 140ms var(--ease);
   }
 
   .segmented button:hover {
     color: var(--ink);
   }
 
+  .segmented button:active {
+    transform: scale(0.97);
+  }
+
   .segmented button.active {
-    background: var(--surface);
+    background: var(--surface-raised);
     color: var(--ink);
-    box-shadow: 0 0 0 1px var(--rule), 0 1px 2px rgb(0 0 0 / 6%);
+    box-shadow: 0 0 0 1px var(--rule), 0 1px 2px rgb(0 0 0 / 8%);
   }
 
   .actions {

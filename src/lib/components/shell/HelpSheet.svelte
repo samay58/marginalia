@@ -36,7 +36,7 @@
         </div>
       {/each}
     </dl>
-    <p class="note">Click any edit, in the text or the list, to select it.</p>
+    <p class="note">Click any edit to select it. ⌥-click an insertion to select without moving the cursor.</p>
   </div>
 {/if}
 
@@ -45,7 +45,8 @@
     position: fixed;
     inset: 0;
     background: var(--scrim);
-    z-index: 40;
+    z-index: var(--z-modal);
+    animation: fade var(--dur-fast) var(--ease);
   }
 
   .sheet {
@@ -58,8 +59,8 @@
     border-radius: 12px;
     background: var(--surface);
     box-shadow: var(--shadow-pop);
-    z-index: 41;
-    animation: rise var(--dur) var(--ease);
+    z-index: calc(var(--z-modal) + 1);
+    animation: sheet-in var(--dur) var(--ease);
   }
 
   .sheet:focus {
@@ -76,6 +77,7 @@
   h2 {
     font-size: var(--text-md);
     font-weight: 600;
+    text-wrap: balance;
   }
 
   dl {
@@ -106,10 +108,16 @@
     color: var(--ink-3);
   }
 
-  @keyframes rise {
+  @keyframes fade {
     from {
       opacity: 0;
-      transform: translate(-50%, calc(-50% + 4px));
+    }
+  }
+
+  @keyframes sheet-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, -50%) scale(0.97);
     }
   }
 </style>

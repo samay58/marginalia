@@ -16,32 +16,78 @@
     onClose = () => {},
   } = $props();
 
-  // Keep the 320px card inside the window when the edit sits near an edge.
-  const left = $derived(Math.max(16, Math.min(x, (typeof window === 'undefined' ? x : window.innerWidth) - 336)));
-  const top = $derived(Math.max(16, Math.min(y, (typeof window === 'undefined' ? y : window.innerHeight) - 280)));
+  const EDGE_MARGIN = 16;
+  const TOP_SAFE = 60;
+  const BOTTOM_SAFE = 48;
+  const DEFAULT_WIDTH = 320;
+  const DEFAULT_HEIGHT = 260;
 
-  function close() {
-    onClose();
-  }
+  /** @type {HTMLDivElement | null} */
+  let popoverEl = $state(null);
+  let viewportW = $state(typeof window === 'undefined' ? 1280 : window.innerWidth);
+  let viewportH = $state(typeof window === 'undefined' ? 900 : window.innerHeight);
+  let measuredHeight = $state(DEFAULT_HEIGHT);
+
+  $effect(() => {
+    if (!visible || typeof window === 'undefined') return;
+    const syncViewport = () => {
+      viewportW = window.innerWidth;
+      viewportH = window.innerHeight;
+    };
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    return () => window.removeEventListener('resize', syncViewport);
+  });
+
+  $effect(() => {
+    if (!visible || !popoverEl) return;
+    text;
+    canRemove;
+    const rect = popoverEl.getBoundingClientRect();
+    if (rect.height > 0) {
+      measuredHeight = Math.ceil(rect.height);
+    }
+  });
+
+  const placement = $derived.by(() => {
+    const maxLeft = Math.max(EDGE_MARGIN, viewportW - DEFAULT_WIDTH - EDGE_MARGIN);
+    const clampedLeft = Math.max(EDGE_MARGIN, Math.min(x, maxLeft));
+    const flippedX = x > maxLeft;
+
+    const maxBottom = viewportH - BOTTOM_SAFE;
+    const fitsBelow = y + measuredHeight <= maxBottom;
+    const rawTop = fitsBelow ? y : y - measuredHeight - 8;
+    const clampedTop = Math.max(TOP_SAFE, Math.min(rawTop, Math.max(TOP_SAFE, maxBottom - measuredHeight)));
+
+    return {
+      left: Math.round(clampedLeft),
+      top: Math.round(clampedTop),
+      origin: `${flippedX ? 'right' : 'left'} ${fitsBelow ? 'top' : 'bottom'}`,
+    };
+  });
 
   function handleSave() {
     const rationale = draft.trim();
     if (!changeId || !rationale) return;
     onSave({ changeId, rationale });
-    close();
   }
 
   function handleRemove() {
     if (!changeId) return;
     onRemove({ changeId });
-    close();
   }
 </script>
 
 {#if visible}
-  <div class="popover-backdrop" role="presentation" onclick={close}></div>
+  <div class="popover-backdrop" role="presentation" onclick={onClose}></div>
 
-  <div class="popover" style="left: {left}px; top: {top}px;" role="dialog" aria-label="Rationale">
+  <div
+    bind:this={popoverEl}
+    class="popover"
+    style="left: {placement.left}px; top: {placement.top}px; transform-origin: {placement.origin};"
+    role="dialog"
+    aria-label="Rationale"
+  >
     <AnnotationEditor
       excerpt={text}
       value={draft}
@@ -50,7 +96,7 @@
       saveLabel={canRemove ? 'Update' : 'Save'}
       onInput={onDraftInput}
       onSave={handleSave}
-      onCancel={close}
+      onCancel={onClose}
       onRemove={handleRemove}
     />
   </div>
@@ -60,7 +106,7 @@
   .popover-backdrop {
     position: fixed;
     inset: 0;
-    z-index: 30;
+    z-index: var(--z-popover);
   }
 
   .popover {
@@ -70,14 +116,14 @@
     border-radius: 12px;
     background: var(--surface);
     box-shadow: var(--shadow-pop);
-    z-index: 31;
-    animation: rise var(--dur) var(--ease);
+    z-index: calc(var(--z-popover) + 1);
+    animation: pop-in var(--dur-fast) var(--ease);
   }
 
-  @keyframes rise {
+  @keyframes pop-in {
     from {
       opacity: 0;
-      transform: translateY(4px);
+      transform: scale(0.96);
     }
   }
 </style>

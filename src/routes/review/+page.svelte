@@ -37,6 +37,7 @@
     setOriginalPlainText,
     originalPlainText,
     updatePlainText,
+    flushPlainTextDebounce,
     editedPlainText,
     selectedChangeId,
     selectedTargetId,
@@ -86,6 +87,7 @@
   /** @type {any} */
   let annotationColumnRef = $state(null);
   let selectedAnnotationId = $state(/** @type {string | null} */ (null));
+  let reattachingAnnotationId = $state(/** @type {string | null} */ (null));
   let composerOpen = $state(false);
   let composerDraft = $state('');
   let composerDraftId = $state('');
@@ -93,10 +95,10 @@
   /** @type {Array<{ path: string, name: string, content: string }>} */
   let referenceFiles = $state([]);
   let activeReferenceIndex = $state(0);
-  let cliBundleDir = $state('');
-  let cliOutPath = $state('');
-  let cliPrinciplesPath = $state('');
-  let cliInitialPath = $state('');
+  let cliBundleDir = '';
+  let cliOutPath = '';
+  let cliPrinciplesPath = '';
+  let cliInitialPath = '';
   /** Review shows the change list and rationale panel; focus shows only the manuscript. */
   let viewMode = $state(/** @type {'review' | 'focus'} */ ('review'));
   let rationaleOpen = $state(true);
@@ -113,19 +115,21 @@
     };
   });
   /** @type {null | ((rationale: string) => string | null)} */
-  let writingRuleMatcher = $state(null);
+  let writingRuleMatcher = null;
   /** @type {null | (() => void)} */
   let closeRequestedUnlisten = null;
-  let isProgrammaticClose = $state(false);
-  let isFinalizingClose = $state(false);
+  let isProgrammaticClose = false;
+  let isFinalizingClose = false;
 
-  let homeDir = $state('');
+  let homeDir = '';
   let sessionId = $state('');
   // Set once a session is finished or discarded. A late autosave must never
   // mark it active again, or the next launch offers to resume a done review.
   let sessionClosed = false;
+  /** @type {Promise<void> | null} */
+  let pendingAutosavePromise = null;
   let snapshotPath = $state('');
-  let activeSessionStatePath = $state('');
+  let activeSessionStatePath = '';
   let autosaveState = $state('idle');
   const saveState = $derived(
     !sessionId ? 'none' : autosaveState === 'saving' ? 'saving' : autosaveState === 'error' ? 'error' : 'saved'
@@ -133,7 +137,7 @@
   let isHydratingSnapshot = $state(false);
   let hasInitialDocument = $state(false);
   let degradedMode = $state(false);
-  const initialTauriAvailable = (() => {
+  const tauriAvailable = (() => {
     try {
       // @ts-expect-error present only in Tauri runtime
       return typeof window !== 'undefined' && !!window.__TAURI_INTERNALS__;
@@ -141,7 +145,6 @@
       return false;
     }
   })();
-  let tauriAvailable = $state(initialTauriAvailable);
   /** @type {string[]} */
   let degradedReasons = $state([]);
   /** @type {ReturnType<typeof setTimeout> | null} */
@@ -155,6 +158,17 @@
   const REF_STORAGE_KEY = 'marginalia.references';
 
   const editCount = $derived.by(() => $visibleChanges?.length ?? 0);
+  const railGroups = $derived.by(() =>
+    $substantiveChangeGroups.map((group) => ({
+      ...group,
+      targetId:
+        $reviewTargets.find((target) =>
+          (group.changeIds || []).some((/** @type {string} */ changeId) =>
+            target.changeIds?.includes(changeId)
+          )
+        )?.id || null,
+    }))
+  );
   const selectedAnnotationEntry = $derived.by(() => {
     if (selectedAnnotationId) {
       return $annotationEntries.find((entry) => entry.annotation.id === selectedAnnotationId) || null;
@@ -326,47 +340,54 @@
   async function persistSnapshot(reason) {
     if (sessionClosed || !snapshotPath || !sessionId || !hasInitialDocument || isHydratingSnapshot) return;
     autosaveState = 'saving';
-    try {
-      const pendingAnnotation = getPendingAnnotationSnapshot();
-      await writeJsonFile(snapshotPath, {
-        version: SNAPSHOT_VERSION,
-        session_id: sessionId,
-        file_path: $filePath,
-        filename: $filename,
-        started_at: $startTime.toISOString(),
-        snapshot_saved_at: new Date().toISOString(),
-        reason,
-        original_content: $originalContent,
-        edited_content: $editedContent,
-        original_plain_text: $originalPlainText,
-        edited_plain_text: $editedPlainText,
-        general_notes: $generalNotes,
-        annotations: $annotations,
-        review_targets: $reviewTargets,
-        rationale_drafts: $rationaleDrafts,
-        selected_change_id: $selectedChangeId,
-        selected_target_id: $selectedTargetId,
-        selected_annotation_id: selectedAnnotationId,
-        document_epoch: $documentEpoch,
-        diff_epoch: $diffEpoch,
-        render_epoch: $renderEpoch,
-        diff_status: $diffStatus,
-        pending_annotation: pendingAnnotation,
-        session_drawer_open: notesExpanded,
-        degraded_mode: degradedMode,
-        degraded_reasons: [...degradedReasons],
-        cli_options: {
-          bundle_dir: cliBundleDir || null,
-          out_path: cliOutPath || null,
-          principles_path: cliPrinciplesPath || null,
-        },
-      });
-      if (sessionClosed) return;
-      await writeActiveSessionState(true, 'autosave');
-      autosaveState = 'saved';
-    } catch (e) {
-      autosaveState = 'error';
-      console.error('Autosave failed:', e);
+    const writePromise = (async () => {
+      try {
+        const pendingAnnotation = getPendingAnnotationSnapshot();
+        await writeJsonFile(snapshotPath, {
+          version: SNAPSHOT_VERSION,
+          session_id: sessionId,
+          file_path: $filePath,
+          filename: $filename,
+          started_at: $startTime.toISOString(),
+          snapshot_saved_at: new Date().toISOString(),
+          reason,
+          original_content: $originalContent,
+          edited_content: $editedContent,
+          original_plain_text: $originalPlainText,
+          edited_plain_text: $editedPlainText,
+          general_notes: $generalNotes,
+          annotations: $annotations,
+          review_targets: $reviewTargets,
+          rationale_drafts: $rationaleDrafts,
+          selected_change_id: $selectedChangeId,
+          selected_target_id: $selectedTargetId,
+          selected_annotation_id: selectedAnnotationId,
+          document_epoch: $documentEpoch,
+          diff_epoch: $diffEpoch,
+          render_epoch: $renderEpoch,
+          diff_status: $diffStatus,
+          pending_annotation: pendingAnnotation,
+          session_drawer_open: notesExpanded,
+          degraded_mode: degradedMode,
+          degraded_reasons: [...degradedReasons],
+          cli_options: {
+            bundle_dir: cliBundleDir || null,
+            out_path: cliOutPath || null,
+            principles_path: cliPrinciplesPath || null,
+          },
+        });
+        if (sessionClosed) return;
+        await writeActiveSessionState(true, 'autosave');
+        autosaveState = 'saved';
+      } catch (e) {
+        autosaveState = 'error';
+        console.error('Autosave failed:', e);
+      }
+    })();
+    pendingAutosavePromise = writePromise;
+    await writePromise;
+    if (pendingAutosavePromise === writePromise) {
+      pendingAutosavePromise = null;
     }
   }
 
@@ -416,6 +437,9 @@
   async function deactivateSession(reason) {
     sessionClosed = true;
     clearAutosaveTimer();
+    if (pendingAutosavePromise) {
+      await pendingAutosavePromise;
+    }
     await writeActiveSessionState(false, reason);
   }
 
@@ -457,6 +481,7 @@
 
   /** @param {string} path */
   async function loadDocumentFromPath(path) {
+    const content = await invoke('read_file', { path });
     degradedMode = false;
     degradedReasons = [];
     notesExpanded = false;
@@ -466,13 +491,13 @@
     composerDraftId = '';
     composerTargetId = '';
     selectedAnnotationId = null;
+    reattachingAnnotationId = null;
     clearPopoverState();
     clearSelectedChange();
-    const content = await invoke('read_file', { path });
     initializeWithContent(path, content);
     hasInitialDocument = true;
     // If editor is already mounted, push new content explicitly
-    editorRef?.setContent?.(content);
+    editorRef?.setContent?.(content, { resetBaseline: true });
     await activateSession(createSessionId());
   }
 
@@ -500,6 +525,7 @@ Open a lightweight review surface directly from the CLI session, capture edits +
 
     /** @type {() => void} */
     let cleanup = () => {};
+    let unmounted = false;
 
     const init = async () => {
       updateLayoutMode();
@@ -575,7 +601,10 @@ Open a lightweight review surface directly from the CLI session, capture edits +
 
     init()
       .then((teardown) => {
-        if (typeof teardown === 'function') {
+        if (typeof teardown !== 'function') return;
+        if (unmounted) {
+          teardown();
+        } else {
           cleanup = teardown;
         }
       })
@@ -583,7 +612,10 @@ Open a lightweight review surface directly from the CLI session, capture edits +
         console.error('Error initializing app:', e);
       });
 
-    return () => cleanup();
+    return () => {
+      unmounted = true;
+      cleanup();
+    };
   });
 
   function updateLayoutMode() {
@@ -640,14 +672,12 @@ Open a lightweight review surface directly from the CLI session, capture edits +
   $effect(() => {
     $annotationEntries;
     $selectedChange;
+    $selectedAnnotation;
     composerOpen;
-    if (composerOpen) return;
+    if (composerOpen || reattachingAnnotationId) return;
 
     if ($selectedChange) {
-      const activeMatch = $annotationEntries.find(
-        (entry) => entry.status === 'active' && entry.change?.id === $selectedChange.id
-      );
-      selectedAnnotationId = activeMatch?.annotation.id || null;
+      selectedAnnotationId = $selectedAnnotation?.annotation.id || null;
       return;
     }
 
@@ -866,6 +896,8 @@ Open a lightweight review surface directly from the CLI session, capture edits +
         composerDraftId = pendingAnnotation.draft_id;
       }
       if (compactLayout && pendingAnnotation.surface === 'popover' && pendingAnnotation.change_id) {
+        popoverX = 120;
+        popoverY = 120;
         popoverChangeId = pendingAnnotation.change_id;
         popoverTargetId = pendingAnnotation.target_id || '';
         popoverText = pendingAnnotation.text || '';
@@ -889,8 +921,6 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     await writeActiveSessionState(true, 'recovered');
     await persistSnapshot('recovered-resume');
 
-    // Push restored content to editor and refresh visual plugins.
-    // setContent already calls triggerDiffUpdate internally.
     const restoredContent = snapshot.edited_content || snapshot.original_content || '';
     editorRef?.setContent?.(restoredContent);
   }
@@ -939,6 +969,7 @@ Open a lightweight review surface directly from the CLI session, capture edits +
 
   async function finishReview() {
     setReviewStatus('finalizing');
+    flushPlainTextDebounce();
     await persistSnapshot('done-invoked');
     const changesMade = $hasChanges;
     const hasNotes = typeof $generalNotes === 'string' && $generalNotes.trim().length > 0;
@@ -947,7 +978,6 @@ Open a lightweight review surface directly from the CLI session, capture edits +
 
     // No feedback case - write status and close
     if (!feedbackProvided) {
-      console.log('No changes or notes to save');
       try {
         if (cliOutPath) {
           await invoke('write_file', {
@@ -963,13 +993,16 @@ Open a lightweight review surface directly from the CLI session, capture edits +
       return;
     }
 
-    // If diffResult isn't ready (plain text not initialized yet), compute it directly.
     // Prefer plain text (what the user sees) to keep change IDs aligned with annotations.
     const originalTextForDiff = $originalPlainText || $originalContent || '';
     const editedTextForDiff = $editedPlainText || $editedContent || '';
     /** @type {any} */
     let diffForBundle = $diffResult;
-    if (!$diffResult || (changesMade && $diffResult.changes.length === 0)) {
+    const diffIsStale =
+      !diffForBundle ||
+      diffForBundle._editedText !== editedTextForDiff ||
+      (changesMade && diffForBundle.changes.length === 0);
+    if (diffIsStale) {
       try {
         diffForBundle = computeDiff(originalTextForDiff, editedTextForDiff);
       } catch (e) {
@@ -997,7 +1030,6 @@ Open a lightweight review surface directly from the CLI session, capture edits +
       .filter(Boolean)
       .join('\n\n');
 
-    // Generate the bundle
     /** @type {{ bundleName: string, files: Record<string, string> }} */
     const bundle = await generateBundle({
       filePath: $filePath,
@@ -1012,12 +1044,9 @@ Open a lightweight review surface directly from the CLI session, capture edits +
       principlesPath: cliPrinciplesPath || null,
     });
 
-    console.log('Generated bundle:', bundle.bundleName);
-
     try {
-      // Get home directory and save bundle
-      const homeDir = await invoke('get_home_dir');
-      const bundleDir = cliBundleDir || `${homeDir}/.marginalia/bundles`;
+      const resolvedHome = await ensureHomeDir();
+      const bundleDir = cliBundleDir || `${resolvedHome}/.marginalia/bundles`;
 
       const savedPath = await invoke('save_bundle', {
         bundleDir,
@@ -1025,9 +1054,6 @@ Open a lightweight review surface directly from the CLI session, capture edits +
         files: bundle.files,
       });
 
-      console.log('Bundle saved to:', savedPath);
-
-      // Write JSON status with bundle path
       if (cliOutPath) {
         await invoke('write_file', {
           path: cliOutPath,
@@ -1035,13 +1061,11 @@ Open a lightweight review surface directly from the CLI session, capture edits +
         });
       }
 
-      // Close window after saving
       await deactivateSession('reviewed-with-feedback');
       await closeWindowSafely();
     } catch (e) {
       setReviewStatus(degradedMode ? 'degraded' : 'reviewing');
       console.error('Error saving bundle:', e);
-      // Write error status
       if (cliOutPath) {
         try {
           const errorMessage = e instanceof Error ? e.message : String(e);
@@ -1057,13 +1081,8 @@ Open a lightweight review surface directly from the CLI session, capture edits +
   }
 
   /** @param {KeyboardEvent} event */
-  function handleWindowKeydown(event) {
-    if (!tauriAvailable) return;
-    handleKeydown(event);
-  }
-
-  /** @param {KeyboardEvent} event */
   function handleKeydown(event) {
+    if (!tauriAvailable) return;
     if (recoveryCandidate) {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -1086,13 +1105,18 @@ Open a lightweight review surface directly from the CLI session, capture edits +
       handleDone();
     } else if (key === 'g') {
       event.preventDefault();
-      toggleSessionDrawer();
+      notesExpanded = !notesExpanded;
     } else if (key === '/') {
       event.preventDefault();
       handleAnnotationShortcut();
     } else if (event.shiftKey && key === 'r') {
       event.preventDefault();
-      rationaleOpen = !rationaleOpen;
+      if (viewMode === 'focus') {
+        viewMode = 'review';
+        rationaleOpen = true;
+      } else {
+        rationaleOpen = !rationaleOpen;
+      }
     } else if (event.shiftKey && key === 'o') {
       event.preventDefault();
       toggleReferenceSurface();
@@ -1110,6 +1134,8 @@ Open a lightweight review surface directly from the CLI session, capture edits +
       clearPopoverState();
     } else if (referenceDrawerOpen) {
       referenceDrawerOpen = false;
+    } else if (reattachingAnnotationId) {
+      reattachingAnnotationId = null;
     } else if (composerOpen) {
       closeComposer();
     } else if (notesExpanded) {
@@ -1122,7 +1148,7 @@ Open a lightweight review surface directly from the CLI session, capture edits +
   /** @param {string} id */
   function handleShortcut(id) {
     if (id === 'rationale') handleAnnotationShortcut();
-    else if (id === 'notes') toggleSessionDrawer();
+    else if (id === 'notes') notesExpanded = !notesExpanded;
     else if (id === 'references') toggleReferenceSurface();
     else if (id === 'undo') editorRef?.undo?.();
   }
@@ -1131,11 +1157,6 @@ Open a lightweight review surface directly from the CLI session, capture edits +
   function handleContentChange(content) {
     updateContent(content);
     scheduleAutosave('content-change');
-  }
-
-  /** @param {string} text */
-  function handlePlainTextChange(text) {
-    updatePlainText(text);
   }
 
   /** @param {string} text */
@@ -1148,31 +1169,6 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     } else if (!$editedPlainText) {
       updatePlainText(text);
     }
-  }
-
-  /** @param {number} line */
-  function handleLineChange(line) {
-    currentLine.set(line);
-  }
-
-  /** @param {number} x @param {number} y */
-  function positionPopoverAt(x, y) {
-    const margin = 16;
-    const popoverWidth = 384;
-    const estimatedHeight = 320;
-    const maxX = window.innerWidth - popoverWidth - margin;
-    popoverX = Math.min(Math.max(margin, x), maxX);
-
-    const spaceBelow = window.innerHeight - y - margin;
-    if (spaceBelow >= estimatedHeight) {
-      popoverY = Math.max(80, y);
-    } else {
-      popoverY = Math.max(margin, y - estimatedHeight - margin);
-    }
-  }
-
-  function toggleSessionDrawer() {
-    notesExpanded = !notesExpanded;
   }
 
   async function toggleReferenceSurface() {
@@ -1201,20 +1197,37 @@ Open a lightweight review surface directly from the CLI session, capture edits +
   }
 
   /**
+   * @param {import('$lib/utils/diff.js').Change} change
+   */
+  function findActiveAnnotationForChange(change) {
+    return (
+      $annotationEntries.find(
+        (entry) =>
+          entry.status === 'active' &&
+          (entry.change?.id === change.id ||
+            ($selectedTargetId && entry.annotation?.targetId === $selectedTargetId))
+      ) || null
+    );
+  }
+
+  /**
    * @param {import('$lib/utils/diff.js').Change | null} change
    * @param {{ x?: number, y?: number, openPopover?: boolean }} [options]
    */
   function selectChange(change, options = {}) {
     if (!change) return;
 
+    if (reattachingAnnotationId) {
+      completeReattach(reattachingAnnotationId, change);
+      return;
+    }
+
     const { x = NaN, y = NaN, openPopover = compactLayout } = options;
     if (composerOpen && $selectedChangeId && $selectedChangeId !== change.id) {
       closeComposer();
     }
     setSelectedChange(change.id);
-    const existing = $annotationEntries.find(
-      (entry) => entry.status === 'active' && entry.change?.id === change.id
-    );
+    const existing = findActiveAnnotationForChange(change);
     selectedAnnotationId = existing?.annotation.id || null;
     editorRef?.scrollToChange?.(change.id);
 
@@ -1238,15 +1251,14 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     if (!change) return;
     const target = ensureTargetForChange(change);
     const existingAnnotation = $annotationEntries.find(
-      (entry) => entry.status === 'active' && entry.change?.id === change.id
+      (entry) =>
+        entry.status === 'active' &&
+        (entry.change?.id === change.id ||
+          (target?.id && entry.annotation?.targetId === target.id))
     );
 
-    if (typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y)) {
-      positionPopoverAt(x, y);
-    } else {
-      positionPopoverAt(120, 120);
-    }
-
+    popoverX = Number.isFinite(x) ? x : 120;
+    popoverY = Number.isFinite(y) ? y : 120;
     popoverChangeId = change.id;
     popoverTargetId = target?.id || '';
     popoverText = change.text;
@@ -1276,6 +1288,15 @@ Open a lightweight review surface directly from the CLI session, capture edits +
   function handleAnnotationShortcut() {
     const nearest = $selectedChange || findNearestChange($currentLine ?? 1);
     if (!nearest) return;
+
+    // Avoid resetting in-progress typing if Cmd+/ is pressed while already composing for this edit.
+    if (!compactLayout && composerOpen && $selectedChangeId === nearest.id) {
+      viewMode = 'review';
+      rationaleOpen = true;
+      focusAnnotationComposer();
+      return;
+    }
+
     selectChange(nearest, { openPopover: compactLayout });
     if (compactLayout) return;
     // The composer lives in the rationale panel, so make sure it is on screen.
@@ -1284,51 +1305,36 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     handleStartCompose();
   }
 
-  /**
-   * @param {import('$lib/utils/diff.js').Change} change
-   * @param {number} x
-   * @param {number} y
-   */
-  function handleRailChangeSelect(change, x, y) {
-    if (!change) return;
-    selectChange(change, { x, y, openPopover: compactLayout });
-  }
-
   /** @param {any} group @param {number} x @param {number} y */
   function handleRailGroupSelect(group, x, y) {
     const change = group?.changes?.[0] || null;
     if (!change) return;
-    const target = ensureTargetForChange(change);
-    if (target) {
-      setSelectedTarget(target.id);
-    }
     selectChange(change, { x, y, openPopover: compactLayout });
   }
 
-  /** @param {any} group */
-  function targetIdForGroup(group) {
-    return (
-      $reviewTargets.find((target) =>
-        (group.changeIds || []).some((/** @type {string} */ changeId) =>
-          target.changeIds?.includes(changeId)
-        )
-      )?.id || null
-    );
-  }
-
-  /** @param {string} changeId @param {string} text @param {number} x @param {number} y */
-  function handleEditorChangeClick(changeId, text, x, y) {
+  /**
+   * @param {string} changeId
+   * @param {string} text
+   * @param {number} x
+   * @param {number} y
+   * @param {{ changeType: 'deletion' | 'insertion', altKey: boolean }} [meta]
+   */
+  function handleEditorChangeClick(changeId, text, x, y, meta) {
     const change = $visibleChanges?.find((item) => item.id === changeId) || null;
+    // Bare clicks on insertions keep caret editing in compact layout too;
+    // only deletion widgets or Alt-click open the rationale popover.
+    const shouldOpenPopover =
+      compactLayout && (meta?.changeType === 'deletion' || meta?.altKey === true);
+
     if (change) {
-      selectChange(change, { x, y, openPopover: compactLayout });
+      selectChange(change, { x, y, openPopover: shouldOpenPopover });
       return;
     }
-    // Fallback for stale click payloads.
-    if (compactLayout) {
+    if (shouldOpenPopover) {
       openChangePopover(
         {
           id: changeId,
-          type: 'insertion',
+          type: meta?.changeType || 'insertion',
           text,
           editedOffset: 0,
           location: { line: $currentLine ?? 1, col: 0 },
@@ -1343,6 +1349,7 @@ Open a lightweight review surface directly from the CLI session, capture edits +
   function handleAnchorSelect(annotationId, x, y) {
     const entry = $annotationEntries.find((item) => item.annotation.id === annotationId) || null;
     if (!entry) return;
+    reattachingAnnotationId = null;
     selectedAnnotationId = annotationId;
     if (entry.status === 'active' && entry.change) {
       selectChange(entry.change, { x, y, openPopover: compactLayout });
@@ -1351,21 +1358,12 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     clearSelectedChange();
   }
 
-  /**
-   * @param {import('$lib/utils/diff.js').Change} change
-   */
-  function handleAnnotationCardSelect(change) {
-    if (!change) return;
-    selectChange(change, { openPopover: compactLayout });
-  }
-
-  /**
-   * @param {string} annotationId
-   */
+  /** @param {string} annotationId */
   function handleAnnotationListSelect(annotationId) {
     const entry = $annotationEntries.find((item) => item.annotation.id === annotationId) || null;
     if (!entry) return;
 
+    reattachingAnnotationId = null;
     selectedAnnotationId = annotationId;
     closeComposer();
 
@@ -1382,6 +1380,7 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     const activeChange = $selectedChange || selectedAnnotationEntry?.change || null;
     if (!activeChange && !selectedAnnotationEntry) return;
 
+    reattachingAnnotationId = null;
     const target =
       (selectedAnnotationEntry?.annotation.targetId &&
         $reviewTargets.find((item) => item.id === selectedAnnotationEntry.annotation.targetId)) ||
@@ -1399,9 +1398,7 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     if (activeChange) {
       selectedAnnotationId =
         selectedAnnotationEntry?.annotation.id ||
-        $annotationEntries.find(
-          (entry) => entry.status === 'active' && entry.change?.id === activeChange.id
-        )?.annotation.id ||
+        findActiveAnnotationForChange(activeChange)?.annotation.id ||
         null;
     }
 
@@ -1418,108 +1415,11 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     }
   }
 
-  function handleCancelCompose() {
-    closeComposer();
-  }
-
-  function handleSaveCompose() {
-    const rationale = composerDraft.trim();
-    if (!rationale) return;
-
-    const matchedRule = writingRuleMatcher ? writingRuleMatcher(rationale) : null;
-    const currentChange = $selectedChange || selectedAnnotationEntry?.change || null;
-    const target =
-      (composerTargetId && $reviewTargets.find((item) => item.id === composerTargetId)) ||
-      $selectedTarget ||
-      (currentChange ? ensureTargetForChange(currentChange) : null);
-
-    if (selectedAnnotationEntry) {
-      const patch = {
-        targetId: target?.id || selectedAnnotationEntry.annotation.targetId || null,
-        targetKind: target?.kind || selectedAnnotationEntry.annotation.targetKind || null,
-        targetSnapshot: target?.descriptor || selectedAnnotationEntry.annotation.targetSnapshot || null,
-        rationale,
-        matchedRule,
-        resolution: {
-          status: target?.status === 'stale' ? 'stale' : 'active',
-          strategy: target?.resolution?.strategy || 'exact',
-          confidence: target?.resolution?.confidence ?? 1,
-          staleReason: target?.resolution?.staleReason || null,
-        },
-        updatedAt: new Date().toISOString(),
-      };
-      updateAnnotation(selectedAnnotationEntry.annotation.id, patch);
-      selectedAnnotationId = selectedAnnotationEntry.annotation.id;
-      closeComposer({ discardDraft: true });
-      return;
-    }
-
-    if (!currentChange && !target) return;
-
-    const annotation = createAnnotationRecord({
-      change: currentChange,
-      editedText: $editedPlainText || $editedContent || '',
-      rationale,
-      matchedRule,
-      reviewTarget: target,
-    });
-    addAnnotation(annotation);
-    selectedAnnotationId = annotation.id;
-    closeComposer({ discardDraft: true });
-  }
-
-  function handleRemoveSelected() {
-    const annotationId = selectedAnnotationEntry?.annotation.id || popoverAnnotationId || null;
-    if (!annotationId) return;
-    removeAnnotation(annotationId);
-    if (selectedAnnotationId === annotationId) {
-      selectedAnnotationId = null;
-    }
-    if (popoverAnnotationId === annotationId) {
-      popoverAnnotationId = '';
-      popoverDraft = '';
-      popoverVisible = false;
-    }
-    closeComposer();
-  }
-
-  function handleReattachSelected() {
-    if (!selectedAnnotationEntry || !$selectedChange) return;
-    const next = reanchorAnnotation(
-      selectedAnnotationEntry.annotation,
-      $selectedChange,
-      $editedPlainText || $editedContent || '',
-      $selectedTarget || ensureTargetForChange($selectedChange)
-    );
-    updateAnnotation(selectedAnnotationEntry.annotation.id, next);
-    selectedAnnotationId = next.id;
-  }
-
-  /** @param {Event & { currentTarget: HTMLTextAreaElement }} event */
-  function handleNotesChange(event) {
-    updateGeneralNotes(event.currentTarget.value);
-  }
-
   /**
-   * @param {string} code
-   * @param {string} detail
+   * @param {{ existing: any, change: import('$lib/utils/diff.js').Change | null, target: any, rationale: string }} params
    */
-  function handleEditorRuntimeError(code, detail) {
-    enterDegradedMode(code, detail);
-  }
-
-  /** @param {{ changeId: string, rationale: string }} data */
-  function handlePopoverSave(data) {
-    const { changeId, rationale } = data;
+  function saveAnnotationForTarget({ existing, change, target, rationale }) {
     const matchedRule = writingRuleMatcher ? writingRuleMatcher(rationale) : null;
-    setSelectedChange(changeId);
-    const existing = popoverAnnotationId
-      ? $annotationEntries.find((entry) => entry.annotation.id === popoverAnnotationId) || null
-      : null;
-    const change = $visibleChanges.find((entry) => entry.id === changeId) || null;
-    const target =
-      (popoverTargetId && $reviewTargets.find((entry) => entry.id === popoverTargetId)) ||
-      (change ? ensureTargetForChange(change) : null);
 
     if (existing) {
       updateAnnotation(existing.annotation.id, {
@@ -1537,18 +1437,102 @@ Open a lightweight review surface directly from the CLI session, capture edits +
         updatedAt: new Date().toISOString(),
       });
       selectedAnnotationId = existing.annotation.id;
-    } else if (change) {
-      const annotation = createAnnotationRecord({
-        change,
-        editedText: $editedPlainText || $editedContent || '',
-        rationale,
-        matchedRule,
-        reviewTarget: target,
-      });
-      addAnnotation(annotation);
-      selectedAnnotationId = annotation.id;
+      return;
     }
 
+    if (!change && !target) return;
+
+    const annotation = createAnnotationRecord({
+      change,
+      editedText: $editedPlainText || $editedContent || '',
+      rationale,
+      matchedRule,
+      reviewTarget: target,
+    });
+    addAnnotation(annotation);
+    selectedAnnotationId = annotation.id;
+  }
+
+  function handleSaveCompose() {
+    const rationale = composerDraft.trim();
+    if (!rationale) return;
+
+    const currentChange = $selectedChange || selectedAnnotationEntry?.change || null;
+    const target =
+      (composerTargetId && $reviewTargets.find((item) => item.id === composerTargetId)) ||
+      $selectedTarget ||
+      (currentChange ? ensureTargetForChange(currentChange) : null);
+
+    saveAnnotationForTarget({
+      existing: selectedAnnotationEntry,
+      change: currentChange,
+      target,
+      rationale,
+    });
+    closeComposer({ discardDraft: true });
+  }
+
+  function handleRemoveSelected() {
+    const annotationId = selectedAnnotationEntry?.annotation.id || popoverAnnotationId || null;
+    if (!annotationId) return;
+    removeAnnotation(annotationId);
+    if (selectedAnnotationId === annotationId) {
+      selectedAnnotationId = null;
+    }
+    if (reattachingAnnotationId === annotationId) {
+      reattachingAnnotationId = null;
+    }
+    if (popoverAnnotationId === annotationId) {
+      clearPopoverState();
+    }
+    closeComposer();
+  }
+
+  function handleStartReattach() {
+    if (!selectedAnnotationEntry || selectedAnnotationEntry.status !== 'stale') return;
+    reattachingAnnotationId = selectedAnnotationEntry.annotation.id;
+  }
+
+  /**
+   * @param {string} annotationId
+   * @param {import('$lib/utils/diff.js').Change} change
+   */
+  function completeReattach(annotationId, change) {
+    const entry = $annotationEntries.find((item) => item.annotation.id === annotationId) || null;
+    reattachingAnnotationId = null;
+    if (!entry) return;
+
+    const target = ensureTargetForChange(change);
+    const next = reanchorAnnotation(
+      entry.annotation,
+      change,
+      $editedPlainText || $editedContent || '',
+      target
+    );
+    updateAnnotation(entry.annotation.id, next);
+    setSelectedChange(change.id);
+    selectedAnnotationId = next.id;
+    editorRef?.scrollToChange?.(change.id);
+  }
+
+  /** @param {Event & { currentTarget: HTMLTextAreaElement }} event */
+  function handleNotesChange(event) {
+    updateGeneralNotes(event.currentTarget.value);
+  }
+
+  /** @param {{ changeId: string, rationale: string }} data */
+  function handlePopoverSave(data) {
+    const { changeId, rationale } = data;
+    setSelectedChange(changeId);
+    const existing = popoverAnnotationId
+      ? $annotationEntries.find((entry) => entry.annotation.id === popoverAnnotationId) || null
+      : null;
+    const change = $visibleChanges.find((entry) => entry.id === changeId) || null;
+    const target =
+      (popoverTargetId && $reviewTargets.find((entry) => entry.id === popoverTargetId)) ||
+      (change ? ensureTargetForChange(change) : null);
+
+    saveAnnotationForTarget({ existing, change, target, rationale });
     clearPopoverState();
   }
 
@@ -1569,13 +1553,9 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     clearPopoverState();
   }
 
-  function handlePopoverClose() {
-    clearPopoverState();
-  }
-
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
+<svelte:window onkeydown={handleKeydown} />
 
 {#if !tauriAvailable}
   <div class="web-fallback">
@@ -1607,10 +1587,7 @@ Open a lightweight review surface directly from the CLI session, capture edits +
       {#if showRail}
         <ChangeRail
           changes={$substantiveChanges}
-          groups={$substantiveChangeGroups.map((group) => ({
-            ...group,
-            targetId: targetIdForGroup(group),
-          }))}
+          groups={railGroups}
           trivialChanges={$trivialChanges}
           trivialCount={$trivialChangeCount}
           annotationChangeIds={$annotatedChangeIds}
@@ -1619,7 +1596,7 @@ Open a lightweight review surface directly from the CLI session, capture edits +
           selectedChangeId={$selectedChangeId}
           selectedTargetId={$selectedTargetId}
           currentLine={$currentLine}
-          onSelectChange={handleRailChangeSelect}
+          onSelectChange={(change, x, y) => selectChange(change, { x, y, openPopover: compactLayout })}
           onSelectGroup={handleRailGroupSelect}
         />
       {/if}
@@ -1633,13 +1610,13 @@ Open a lightweight review surface directly from the CLI session, capture edits +
           selectedAnnotationId={selectedAnnotationId}
           selectedChangeId={$selectedChangeId}
           onChange={handleContentChange}
-          onPlainTextChange={handlePlainTextChange}
+          onPlainTextChange={updatePlainText}
           onInitialRender={handleInitialRender}
-          onLineChange={handleLineChange}
+          onLineChange={(line) => currentLine.set(line)}
           getDiffResult={() => $diffResult}
           onClickChange={handleEditorChangeClick}
           onSelectAnchor={handleAnchorSelect}
-          onRuntimeError={handleEditorRuntimeError}
+          onRuntimeError={enterDegradedMode}
         />
       </div>
 
@@ -1648,18 +1625,22 @@ Open a lightweight review surface directly from the CLI session, capture edits +
           bind:this={annotationColumnRef}
           onClose={() => (rationaleOpen = false)}
           selectedChange={$selectedChange}
+          selectedTarget={$selectedTarget}
           selectedAnnotationEntry={selectedAnnotationEntry}
           annotationEntries={$annotationEntries}
+          hasEdits={editCount > 0}
           isComposing={composerOpen}
+          isReattaching={!!reattachingAnnotationId}
           composerDraft={composerDraft}
-          onSelectChange={handleAnnotationCardSelect}
+          onSelectChange={(change) => selectChange(change, { openPopover: compactLayout })}
           onSelectAnnotation={handleAnnotationListSelect}
           onStartCompose={handleStartCompose}
           onDraftInput={handleComposeDraftInput}
           onSaveCompose={handleSaveCompose}
-          onCancelCompose={handleCancelCompose}
+          onCancelCompose={() => closeComposer()}
           onRemoveSelected={handleRemoveSelected}
-          onReattachSelected={handleReattachSelected}
+          onStartReattach={handleStartReattach}
+          onCancelReattach={() => (reattachingAnnotationId = null)}
         />
       {/if}
     </main>
@@ -1668,6 +1649,7 @@ Open a lightweight review surface directly from the CLI session, capture edits +
       open={notesExpanded}
       generalNotes={$generalNotes}
       onNotesInput={handleNotesChange}
+      onClose={() => (notesExpanded = false)}
     />
 
     <StatusBar
@@ -1679,13 +1661,14 @@ Open a lightweight review surface directly from the CLI session, capture edits +
   </div>
 
   {#if referenceDrawerOpen}
-    <div class="scrim" role="presentation" onclick={() => (referenceDrawerOpen = false)}></div>
+    <div class="scrim drawer-scrim" role="presentation" onclick={() => (referenceDrawerOpen = false)}></div>
     <div class="reference-drawer">
       <ReferencePane
         {referenceFiles}
         {activeReferenceIndex}
         onSelectIndex={(index) => (activeReferenceIndex = index)}
         onPickReferenceFile={pickReferenceFile}
+        onClose={() => (referenceDrawerOpen = false)}
       />
     </div>
   {/if}
@@ -1701,13 +1684,13 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     onDraftInput={(value) => (popoverDraft = value)}
     onSave={handlePopoverSave}
     onRemove={handlePopoverRemove}
-    onClose={handlePopoverClose}
+    onClose={clearPopoverState}
   />
 
   <HelpSheet open={helpOpen} onClose={() => (helpOpen = false)} />
 
   {#if recoveryCandidate}
-    <div class="scrim"></div>
+    <div class="scrim modal-scrim"></div>
     <div class="recovery" role="alertdialog" aria-modal="true" aria-labelledby="recovery-title" aria-describedby="recovery-copy">
       <h2 id="recovery-title">Resume your last review?</h2>
       <p id="recovery-copy">A review was still open when Marginalia last closed. Resume picks up your edits and rationales where you left them.</p>
@@ -1758,7 +1741,15 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     position: fixed;
     inset: 0;
     background: var(--scrim);
-    z-index: 30;
+    animation: fade var(--dur-fast) var(--ease);
+  }
+
+  .drawer-scrim {
+    z-index: var(--z-drawer);
+  }
+
+  .modal-scrim {
+    z-index: var(--z-modal);
   }
 
   .reference-drawer {
@@ -1770,14 +1761,27 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     background: var(--surface);
     border-left: 1px solid var(--rule);
     box-shadow: var(--shadow-pop);
-    z-index: 31;
-    animation: slide-in var(--dur) var(--ease);
+    z-index: calc(var(--z-drawer) + 1);
+    animation: slide-in 220ms var(--ease-drawer);
+  }
+
+  @keyframes fade {
+    from {
+      opacity: 0;
+    }
   }
 
   @keyframes slide-in {
     from {
-      transform: translateX(16px);
+      transform: translateX(20px);
       opacity: 0;
+    }
+  }
+
+  @keyframes modal-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, -50%) scale(0.97);
     }
   }
 
@@ -1791,12 +1795,14 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     border-radius: 12px;
     background: var(--surface);
     box-shadow: var(--shadow-pop);
-    z-index: 31;
+    z-index: calc(var(--z-modal) + 1);
+    animation: modal-in var(--dur) var(--ease);
   }
 
   .recovery h2 {
     font-size: var(--text-md);
     font-weight: 600;
+    text-wrap: balance;
   }
 
   .recovery p {
@@ -1844,6 +1850,7 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     font-size: 24px;
     font-weight: 600;
     letter-spacing: -0.02em;
+    text-wrap: balance;
   }
 
   .web-fallback p {

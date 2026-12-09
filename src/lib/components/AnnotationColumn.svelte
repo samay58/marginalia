@@ -3,13 +3,16 @@
 
   /** @typedef {import('../utils/diff.js').Change} Change */
 
-  /** @type {{ onClose?: () => void, selectedChange?: Change | null, selectedAnnotationEntry?: any, annotationEntries?: any[], isComposing?: boolean, composerDraft?: string, onSelectChange?: (change: Change) => void, onSelectAnnotation?: (annotationId: string) => void, onStartCompose?: () => void, onDraftInput?: (value: string) => void, onSaveCompose?: () => void, onCancelCompose?: () => void, onRemoveSelected?: () => void, onReattachSelected?: () => void }} */
+  /** @type {{ onClose?: () => void, selectedChange?: Change | null, selectedTarget?: any, selectedAnnotationEntry?: any, annotationEntries?: any[], hasEdits?: boolean, isComposing?: boolean, isReattaching?: boolean, composerDraft?: string, onSelectChange?: (change: Change) => void, onSelectAnnotation?: (annotationId: string) => void, onStartCompose?: () => void, onDraftInput?: (value: string) => void, onSaveCompose?: () => void, onCancelCompose?: () => void, onRemoveSelected?: () => void, onStartReattach?: () => void, onCancelReattach?: () => void }} */
   let {
     onClose = () => {},
     selectedChange = null,
+    selectedTarget = null,
     selectedAnnotationEntry = null,
     annotationEntries = [],
+    hasEdits = false,
     isComposing = false,
+    isReattaching = false,
     composerDraft = '',
     onSelectChange = () => {},
     onSelectAnnotation = () => {},
@@ -18,8 +21,16 @@
     onSaveCompose = () => {},
     onCancelCompose = () => {},
     onRemoveSelected = () => {},
-    onReattachSelected = () => {},
+    onStartReattach = () => {},
+    onCancelReattach = () => {},
   } = $props();
+
+  const replacementPair = $derived.by(() => {
+    const before = selectedTarget?.descriptor?.beforeExcerpt?.trim() || '';
+    const after = selectedTarget?.descriptor?.afterExcerpt?.trim() || '';
+    if (before && after) return { before, after };
+    return null;
+  });
 
   /** @type {AnnotationEditor | null} */
   let editorRef = $state(null);
@@ -42,7 +53,7 @@
       {#if isComposing}
         <AnnotationEditor
           bind:this={editorRef}
-          excerpt={selectedChange?.text || selectedAnnotationEntry?.annotation.target.excerpt || ''}
+          excerpt={replacementPair ? `${replacementPair.before} → ${replacementPair.after}` : (selectedChange?.text || selectedAnnotationEntry?.annotation.target.excerpt || '')}
           value={composerDraft}
           autofocus={true}
           canRemove={!!selectedAnnotationEntry}
@@ -54,16 +65,34 @@
         />
       {:else if selectedAnnotationEntry?.status === 'stale'}
         <p class="meta">Stale. The edit this explained has changed.</p>
+        {#if selectedAnnotationEntry.annotation.target?.excerpt?.trim()}
+          <p class="excerpt deleted">“{selectedAnnotationEntry.annotation.target.excerpt.trim()}”</p>
+        {/if}
         <p class="rationale">{selectedAnnotationEntry.annotation.rationale}</p>
-        <div class="actions">
-          {#if selectedChange}
-            <button type="button" class="btn btn-primary" onclick={onReattachSelected}>Attach to selected edit</button>
-          {/if}
-          <button type="button" class="btn" onclick={onStartCompose}>Edit</button>
-          <button type="button" class="btn btn-danger" onclick={onRemoveSelected}>Dismiss</button>
-        </div>
+        {#if isReattaching}
+          <p class="meta">Click any edit in the list or manuscript to attach this note.</p>
+          <div class="actions">
+            <button type="button" class="btn" onclick={onCancelReattach}>Cancel</button>
+          </div>
+        {:else}
+          <div class="actions">
+            {#if hasEdits}
+              <button type="button" class="btn btn-primary" onclick={onStartReattach}>Reattach</button>
+            {/if}
+            <button type="button" class="btn" onclick={onStartCompose}>Edit</button>
+            <button type="button" class="btn btn-danger" onclick={onRemoveSelected}>Dismiss</button>
+          </div>
+        {/if}
       {:else if selectedChange}
-        <p class="excerpt" class:deleted={selectedChange.type === 'deletion'}>“{selectedChange.text.trim()}”</p>
+        {#if replacementPair}
+          <p class="excerpt-pair">
+            <span class="excerpt deleted">“{replacementPair.before}”</span>
+            <span class="excerpt-arrow" aria-hidden="true">→</span>
+            <span class="excerpt">“{replacementPair.after}”</span>
+          </p>
+        {:else}
+          <p class="excerpt" class:deleted={selectedChange.type === 'deletion'}>“{selectedChange.text.trim()}”</p>
+        {/if}
         {#if selectedAnnotationEntry}
           <p class="rationale">{selectedAnnotationEntry.annotation.rationale}</p>
         {/if}
@@ -127,7 +156,9 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: var(--space-4) var(--space-3) var(--space-2) var(--space-5);
+    height: 44px;
+    padding: 0 var(--space-2) 0 var(--space-5);
+    flex-shrink: 0;
   }
 
   h2 {
@@ -148,6 +179,19 @@
     flex-direction: column;
     gap: var(--space-3);
     padding-top: var(--space-2);
+  }
+
+  .excerpt-pair {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 var(--space-2);
+    overflow-wrap: anywhere;
+  }
+
+  .excerpt-arrow {
+    font-size: var(--text-sm);
+    color: var(--ink-3);
   }
 
   .excerpt {
@@ -179,16 +223,15 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-1);
-    margin-left: calc(-1 * var(--space-3));
   }
 
-  .actions .btn-primary {
-    margin-left: var(--space-3);
+  .actions > :global(.btn:not(.btn-primary):first-child) {
+    margin-left: calc(-1 * var(--space-3));
   }
 
   .btn-primary kbd {
     color: inherit;
-    opacity: 0.7;
+    opacity: 0.72;
   }
 
   .saved {
@@ -229,15 +272,26 @@
     background: transparent;
     text-align: left;
     cursor: pointer;
-    transition: background-color var(--transition-fast);
+    transition:
+      background-color var(--transition-fast),
+      transform 140ms var(--ease);
   }
 
   .saved-item:hover {
     background: var(--hover);
   }
 
+  .saved-item:active {
+    background: var(--press);
+    transform: scale(0.985);
+  }
+
   .saved-item.selected {
     background: var(--selected-bg);
+  }
+
+  .saved-item:focus-visible {
+    outline-offset: -2px;
   }
 
   .saved-meta {

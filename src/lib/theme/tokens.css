@@ -6,9 +6,10 @@
 
   --canvas: #ffffff;
   --surface: #ffffff;
+  --surface-raised: #ffffff;
   --ink: #000000;
   --ink-2: rgb(0 0 0 / 64%);
-  --ink-3: rgb(0 0 0 / 44%);
+  --ink-3: rgb(0 0 0 / 54%);
   --rule: rgb(0 0 0 / 10%);
   --rule-2: rgb(0 0 0 / 18%);
   --hover: rgb(0 0 0 / 5%);
@@ -16,15 +17,18 @@
   --scrim: rgb(0 0 0 / 24%);
 
   --accent: #6e5c9e;
+  --accent-hover: #5e4d8b;
+  --accent-press: #504078;
   --accent-soft: rgb(110 92 158 / 12%);
   --on-accent: #ffffff;
   --danger: #b3261e;
+  --danger-soft: rgb(179 38 30 / 8%);
 
   --insert-ink: var(--accent);
   --insert-bg: rgb(110 92 158 / 8%);
   --insert-line: rgb(110 92 158 / 55%);
   --delete-ink: var(--ink-3);
-  --delete-line: rgb(0 0 0 / 40%);
+  --delete-line: rgb(0 0 0 / 42%);
   --selected-bg: rgb(110 92 158 / 14%);
 
   --shadow-pop: 0 0 0 1px var(--rule), 0 12px 32px rgb(0 0 0 / 12%);
@@ -50,19 +54,24 @@
   --radius: 8px;
   --radius-sm: 6px;
 
-  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --dur-fast: 150ms;
-  --dur: 360ms;
+  --dur: 200ms;
   --transition-fast: var(--dur-fast) var(--ease);
+
+  --z-drawer: 20;
+  --z-popover: 30;
+  --z-modal: 40;
 
   /* Layout. The top bar clears the native traffic lights (see tauri.conf.json). */
   --topbar-h: 52px;
   --topbar-inset: 84px;
   --bottombar-h: 40px;
   --rail-w: 248px;
-  --rationale-w: 340px;
+  --rationale-w: 316px;
   --measure: 68ch;
-  --gutter-width: 3.5rem;
+  --gutter-width: 2.5rem;
   --line-height: 1.65;
 }
 
@@ -70,23 +79,27 @@
   :root {
     --canvas: #141414;
     --surface: #1c1c1c;
+    --surface-raised: #262626;
     --ink: #ffffff;
     --ink-2: rgb(255 255 255 / 68%);
-    --ink-3: rgb(255 255 255 / 46%);
+    --ink-3: rgb(255 255 255 / 48%);
     --rule: rgb(255 255 255 / 10%);
     --rule-2: rgb(255 255 255 / 18%);
     --hover: rgb(255 255 255 / 6%);
-    --press: rgb(255 255 255 / 10%);
+    --press: rgb(255 255 255 / 11%);
     --scrim: rgb(0 0 0 / 48%);
 
     --accent: #a898d6;
+    --accent-hover: #b8aae0;
+    --accent-press: #9886cc;
     --accent-soft: rgb(168 152 214 / 16%);
     --on-accent: #141414;
     --danger: #f2877f;
+    --danger-soft: rgb(242 135 127 / 12%);
 
     --insert-bg: rgb(168 152 214 / 10%);
     --insert-line: rgb(168 152 214 / 60%);
-    --delete-line: rgb(255 255 255 / 40%);
+    --delete-line: rgb(255 255 255 / 42%);
     --selected-bg: rgb(168 152 214 / 18%);
 
     --shadow-pop: 0 0 0 1px var(--rule-2), 0 12px 32px rgb(0 0 0 / 40%);

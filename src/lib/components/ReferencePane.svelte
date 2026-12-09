@@ -1,24 +1,30 @@
 <script>
-  /** @type {{ referenceFiles?: Array<{ path: string, name: string, content: string }>, activeReferenceIndex?: number, onSelectIndex?: (index: number) => void, onPickReferenceFile?: () => void }} */
+  /** @type {{ referenceFiles?: Array<{ path: string, name: string, content: string }>, activeReferenceIndex?: number, onSelectIndex?: (index: number) => void, onPickReferenceFile?: () => void, onClose?: () => void }} */
   let {
     referenceFiles = [],
     activeReferenceIndex = 0,
     onSelectIndex = () => {},
     onPickReferenceFile = () => {},
+    onClose = () => {},
   } = $props();
 </script>
 
 <aside class="reference-pane" aria-label="References">
   <header>
     <h2>References</h2>
-    <button type="button" class="btn" onclick={onPickReferenceFile} title="Add a reference file">Add file</button>
+    <div class="header-actions">
+      <button type="button" class="btn" onclick={onPickReferenceFile} title="Add a reference file">Add file</button>
+      <button type="button" class="btn icon-btn" aria-label="Close references" title="Close (Esc)" onclick={onClose}>
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
+      </button>
+    </div>
   </header>
 
   {#if referenceFiles.length === 0}
     <p class="empty">Keep up to three files beside the draft while you review.</p>
   {:else}
     <div class="tabs" role="tablist">
-      {#each referenceFiles as ref, index}
+      {#each referenceFiles as ref, index (ref.path)}
         <button
           type="button"
           role="tab"
@@ -49,7 +55,15 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: var(--space-4) var(--space-3) var(--space-2) var(--space-5);
+    height: 44px;
+    padding: 0 var(--space-2) 0 var(--space-5);
+    flex-shrink: 0;
+  }
+
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
   }
 
   h2 {
@@ -59,7 +73,7 @@
   }
 
   .empty {
-    padding: 0 var(--space-5);
+    padding: var(--space-2) var(--space-5);
     font-size: var(--text-sm);
     color: var(--ink-3);
   }
@@ -69,6 +83,7 @@
     gap: 2px;
     padding: 0 var(--space-3) var(--space-2);
     overflow-x: auto;
+    flex-shrink: 0;
   }
 
   .tab {
@@ -81,10 +96,20 @@
     color: var(--ink-2);
     white-space: nowrap;
     cursor: pointer;
+    transition:
+      background-color var(--transition-fast),
+      color var(--transition-fast),
+      transform 140ms var(--ease);
   }
 
   .tab:hover {
     background: var(--hover);
+    color: var(--ink);
+  }
+
+  .tab:active {
+    background: var(--press);
+    transform: scale(0.97);
   }
 
   .tab.active {

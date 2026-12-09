@@ -48,8 +48,8 @@
 </script>
 
 <div class="annotation-editor">
-  {#if excerpt}
-    <p class="excerpt">“{excerpt}”</p>
+  {#if excerpt.trim()}
+    <p class="excerpt">“{excerpt.trim()}”</p>
   {:else}
     <p class="excerpt">{emptyLabel}</p>
   {/if}
@@ -93,6 +93,10 @@
     display: flex;
     align-items: center;
     gap: var(--space-1);
+  }
+
+  .actions > :global(.btn-danger:first-child) {
+    margin-left: calc(-1 * var(--space-3));
   }
 
   .spacer {

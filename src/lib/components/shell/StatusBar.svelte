@@ -25,8 +25,15 @@
   </p>
 
   <nav class="hints" aria-label="Shortcuts">
-    {#each hints as hint}
-      <button type="button" class="hint" onclick={() => onShortcut(hint.id)}>
+    {#each hints as hint (hint.id)}
+      {@const disabled = hint.id === 'rationale' && edits === 0}
+      <button
+        type="button"
+        class="hint"
+        {disabled}
+        title={disabled ? 'Make an edit first to add a rationale' : undefined}
+        onclick={() => onShortcut(hint.id)}
+      >
         {hint.label} <kbd>{hint.keys}</kbd>
       </button>
     {/each}
@@ -79,11 +86,25 @@
     color: var(--ink-2);
     white-space: nowrap;
     cursor: pointer;
-    transition: background-color var(--transition-fast);
+    transition:
+      background-color var(--transition-fast),
+      color var(--transition-fast),
+      transform 140ms var(--ease);
   }
 
   .hint:hover {
     background: var(--hover);
     color: var(--ink);
+  }
+
+  .hint:active {
+    background: var(--press);
+    transform: scale(0.97);
+  }
+
+  .hint:disabled {
+    opacity: 0.4;
+    cursor: default;
+    pointer-events: none;
   }
 </style>

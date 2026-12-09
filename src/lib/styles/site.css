@@ -139,8 +139,8 @@
 }
 
 :root[data-marginalia-mode='site'] .nav-links a:focus-visible {
-  outline: none;
-  box-shadow: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 :root[data-marginalia-mode='site'] .site-main {
@@ -229,8 +229,8 @@
 }
 
 :root[data-marginalia-mode='site'] .btn:focus-visible {
-  outline: none;
-  box-shadow: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 :root[data-marginalia-mode='site'] .btn-primary {
@@ -324,8 +324,8 @@
 }
 
 :root[data-marginalia-mode='site'] .copy-btn:focus-visible {
-  outline: none;
-  box-shadow: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 :root[data-marginalia-mode='site'] .copy-pre {

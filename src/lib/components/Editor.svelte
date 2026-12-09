@@ -1,5 +1,5 @@
 <script>
-  import { onMount, onDestroy } from 'svelte';
+  import { onDestroy } from 'svelte';
   import { Editor, rootCtx, defaultValueCtx, editorViewCtx } from '@milkdown/core';
   import { commonmark } from '@milkdown/preset-commonmark';
   import { listener, listenerCtx } from '@milkdown/plugin-listener';
@@ -8,11 +8,10 @@
   import { historyKeymapPlugin, historyPlugin } from '../utils/milkdown-history-plugin.js';
   import { undo as undoCommand } from '@milkdown/prose/history';
   import { buildTextMap } from '../utils/prosemirror-text.js';
-  import { summarizeText } from '../utils/text.js';
 
-  /** @typedef {{ annotationId: string, changeId: string, displayIndex: number, top: number, selected: boolean, preview: string }} AnchorMark */
+  /** @typedef {{ annotationId: string, changeId: string, displayIndex: number, top: number, selected: boolean }} AnchorMark */
 
-  /** @type {{ initialContent?: string, diffResult?: any, annotationEntries?: any[], selectedAnnotationId?: string | null, selectedChangeId?: string | null, onChange?: (content: string) => void, onPlainTextChange?: (text: string) => void, onInitialRender?: (text: string) => void, onLineChange?: (lineNumber: number) => void, getDiffResult?: () => any, onClickChange?: (changeId: string, text: string, x: number, y: number) => void, onSelectAnchor?: (annotationId: string, x: number, y: number) => void, onScroll?: (scrollTop: number) => void, onRuntimeError?: (code: string, detail: string) => void }} */
+  /** @type {{ initialContent?: string, diffResult?: any, annotationEntries?: any[], selectedAnnotationId?: string | null, selectedChangeId?: string | null, onChange?: (content: string) => void, onPlainTextChange?: (text: string) => void, onInitialRender?: (text: string) => void, onLineChange?: (lineNumber: number) => void, getDiffResult?: () => any, onClickChange?: (changeId: string, text: string, x: number, y: number, meta?: { changeType: 'deletion' | 'insertion', altKey: boolean }) => void, onSelectAnchor?: (annotationId: string, x: number, y: number) => void, onRuntimeError?: (code: string, detail: string) => void }} */
   let {
     initialContent = '',
     diffResult = null,
@@ -26,7 +25,6 @@
     getDiffResult = () => null,
     onClickChange = () => {},
     onSelectAnchor = () => {},
-    onScroll = () => {},
     onRuntimeError = () => {},
   } = $props();
 
@@ -51,15 +49,14 @@
   /** @type {AnchorMark[]} */
   let anchorMarks = $state([]);
   let isReady = $state(false);
+  let isInitializing = false;
+  let destroyed = false;
   let isInternalUpdate = false;
   let lastKnownContent = '';
   let hasCalledInitialRender = false;
-  /** @type {ReturnType<typeof setTimeout> | null} */
-  let diffUpdateTimeout = null;
   /** @type {ResizeObserver | null} */
   let resizeObserver = null;
   let anchorRefreshHandle = 0;
-  const DIFF_DEBOUNCE_MS = 150;
 
   function getEditorView() {
     if (!editor || !isReady) return null;
@@ -131,11 +128,6 @@
     };
   }
 
-  /** @param {string} text */
-  function summarize(text) {
-    return summarizeText(text, 28);
-  }
-
   function refreshAnchors() {
     const view = getEditorView();
     if (!view || !editorShell || !editorFrame || !annotationEntries?.length) {
@@ -168,7 +160,7 @@
         if (!block) continue;
 
         const rect = block.blockElement.getBoundingClientRect();
-        const top = rect.top - frameRect.top + editorShell.scrollTop;
+        const top = rect.top - frameRect.top;
         const existing = groups.get(block.blockKey);
         const mark = {
           annotationId: entry.annotation.id,
@@ -176,7 +168,6 @@
           displayIndex: entry.displayIndex,
           top,
           selected: selectedAnnotationId === entry.annotation.id,
-          preview: summarize(change.text),
         };
 
         if (existing) {
@@ -195,7 +186,7 @@
         .flatMap((group) =>
           group.marks.map((mark, index) => ({
             ...mark,
-            top: group.top + index * 18,
+            top: group.top + index * 24,
           }))
         );
     } catch (error) {
@@ -214,39 +205,24 @@
   }
 
   /**
-   * @param {string} initialContent
+   * @param {string} content
    */
-  async function initEditor(initialContent) {
-    if (!editorRoot) return;
+  async function initEditor(content) {
+    if (!editorRoot || isReady || isInitializing) return;
+    isInitializing = true;
 
     try {
-      editor = await Editor.make()
+      const instance = await Editor.make()
         .config((ctx) => {
           ctx.set(rootCtx, editorRoot);
-          ctx.set(defaultValueCtx, initialContent || '');
+          ctx.set(defaultValueCtx, content || '');
 
           const listenerManager = ctx.get(listenerCtx);
-          listenerManager.markdownUpdated((ctx, markdown) => {
+          listenerManager.markdownUpdated((_ctx, markdown) => {
             if (!isInternalUpdate && markdown !== lastKnownContent) {
               lastKnownContent = markdown;
               onChange(markdown);
-
-              const plainText = getCurrentPlainText();
-              onPlainTextChange(plainText);
-
-              if (diffUpdateTimeout) {
-                clearTimeout(diffUpdateTimeout);
-              }
-              diffUpdateTimeout = setTimeout(() => {
-                if (editor) {
-                  try {
-                    triggerDiffUpdate(editor);
-                    queueAnchorRefresh();
-                  } catch (error) {
-                    reportRuntimeError('editor_diff_refresh_failed', error);
-                  }
-                }
-              }, DIFF_DEBOUNCE_MS);
+              onPlainTextChange(getCurrentPlainText());
             }
           });
         })
@@ -257,25 +233,32 @@
         .use(createDiffPlugin(getDiffResult, onClickChange, () => selectedChangeId))
         .create();
 
+      if (destroyed) {
+        instance.destroy();
+        return;
+      }
+
+      editor = instance;
       isReady = true;
-      lastKnownContent = initialContent;
+      lastKnownContent = content;
       setupObservers();
 
       setTimeout(() => {
-        if (!hasCalledInitialRender) {
-          const plainText = getCurrentPlainText();
-          if (plainText) {
-            hasCalledInitialRender = true;
-            onInitialRender(plainText);
-          }
-          queueAnchorRefresh();
+        if (destroyed || hasCalledInitialRender) return;
+        const plainText = getCurrentPlainText();
+        if (plainText) {
+          hasCalledInitialRender = true;
+          onInitialRender(plainText);
         }
+        queueAnchorRefresh();
       }, 50);
 
       editorRoot.addEventListener('click', updateLineNumber, { passive: true });
       editorRoot.addEventListener('keyup', updateLineNumber, { passive: true });
     } catch (error) {
       reportRuntimeError('editor_init_failed', error);
+    } finally {
+      isInitializing = false;
     }
   }
 
@@ -297,36 +280,24 @@
     }
   }
 
-  /** @param {Event & { currentTarget: HTMLElement }} event */
-  function handleScroll(event) {
-    onScroll(event.currentTarget.scrollTop);
-  }
-
   function getLineHeightPx() {
-    if (typeof window === 'undefined') return 0;
+    if (typeof window === 'undefined') return 28;
     const rootStyle = getComputedStyle(document.documentElement);
-    const raw = rootStyle.getPropertyValue('--line-height').trim();
-    const rootFontSize = parseFloat(rootStyle.fontSize) || 16;
-    if (raw.endsWith('rem')) {
-      return parseFloat(raw) * rootFontSize;
+    const rawLine = rootStyle.getPropertyValue('--line-height').trim();
+    const rawSize = rootStyle.getPropertyValue('--text-manuscript').trim();
+    const fontSize = parseFloat(rawSize) || 17;
+    if (rawLine.endsWith('rem')) {
+      return parseFloat(rawLine) * (parseFloat(rootStyle.fontSize) || 16);
     }
-    if (raw.endsWith('px')) {
-      return parseFloat(raw);
+    if (rawLine.endsWith('px')) {
+      return parseFloat(rawLine);
     }
-    const parsed = parseFloat(raw);
-    return Number.isNaN(parsed) ? 0 : parsed;
+    const multiplier = parseFloat(rawLine);
+    return Number.isFinite(multiplier) && multiplier > 0 ? multiplier * fontSize : 28;
   }
-
-  onMount(() => {
-    if (initialContent) {
-      initEditor(initialContent);
-    }
-  });
 
   onDestroy(() => {
-    if (diffUpdateTimeout) {
-      clearTimeout(diffUpdateTimeout);
-    }
+    destroyed = true;
     if (anchorRefreshHandle && typeof window !== 'undefined') {
       window.cancelAnimationFrame(anchorRefreshHandle);
     }
@@ -338,21 +309,20 @@
     editor?.destroy();
   });
 
-  // Initialize editor if initialContent arrives after mount (async file load)
+  // Single initialization path — runs on mount or once async initialContent arrives.
   $effect(() => {
-    if (!isReady && initialContent && editorRoot) {
+    if (!isReady && !isInitializing && initialContent && editorRoot) {
       initEditor(initialContent);
     }
   });
 
-  // Refresh decorations when the selected change moves.
+  // Refresh ProseMirror decorations whenever diff snapshot, selection, or readiness updates.
   $effect(() => {
+    diffResult;
     selectedChangeId;
-    if (isReady) {
+    if (isReady && editor) {
       try {
-        if (editor) {
-          triggerDiffUpdate(editor);
-        }
+        triggerDiffUpdate(editor);
       } catch (error) {
         reportRuntimeError('editor_diff_refresh_failed', error);
       }
@@ -368,21 +338,6 @@
     }
   });
 
-  export function getContent() {
-    if (!editor || !isReady) return '';
-    try {
-      return editor.action(milkdownUtils.getMarkdown());
-    } catch (error) {
-      reportRuntimeError('editor_markdown_read_failed', error);
-      return '';
-    }
-  }
-
-  export function focus() {
-    const view = getEditorView();
-    view?.focus();
-  }
-
   export function undo() {
     const view = getEditorView();
     if (!view) return;
@@ -390,18 +345,11 @@
     view.focus();
   }
 
-  export function refreshDiff() {
-    if (!editor || !isReady) return;
-    try {
-      triggerDiffUpdate(editor);
-      queueAnchorRefresh();
-    } catch (error) {
-      reportRuntimeError('editor_diff_refresh_failed', error);
-    }
-  }
-
-  /** @param {string} newContent */
-  export function setContent(newContent) {
+  /**
+   * @param {string} newContent
+   * @param {{ resetBaseline?: boolean }} [options]
+   */
+  export function setContent(newContent, { resetBaseline = false } = {}) {
     if (!editor || !isReady) return;
     try {
       isInternalUpdate = true;
@@ -409,8 +357,11 @@
       lastKnownContent = newContent;
       const plainText = getCurrentPlainText();
       if (plainText) {
-        onPlainTextChange(plainText);
-        onInitialRender(plainText);
+        if (resetBaseline) {
+          onInitialRender(plainText);
+        } else {
+          onPlainTextChange(plainText);
+        }
       }
     } catch (error) {
       reportRuntimeError('editor_external_sync_failed', error);
@@ -425,17 +376,10 @@
     }
   }
 
-  /** @param {number} scrollTop */
-  export function setScrollTop(scrollTop) {
-    if (!editorShell) return;
-    if (Math.abs(editorShell.scrollTop - scrollTop) < 1) return;
-    editorShell.scrollTop = scrollTop;
-  }
-
   /** @param {number} lineNumber */
-  export function scrollToLine(lineNumber) {
+  function scrollToLine(lineNumber) {
     if (!editorShell) return;
-    const lineHeight = getLineHeightPx() || 28;
+    const lineHeight = getLineHeightPx();
     const targetTop = Math.max(0, Math.round((lineNumber - 1) * lineHeight));
     editorShell.scrollTo({ top: targetTop, behavior: 'auto' });
   }
@@ -451,13 +395,39 @@
       });
       return;
     }
+
     const change = diffResult?.changes?.find(
       /** @param {import('../utils/diff.js').Change} item */
       (item) => item.id === changeId
     );
-    if (change) {
-      scrollToLine(change.location.line);
+    if (!change) return;
+
+    // Resolve the actual block element in ProseMirror so unannotated edits scroll accurately.
+    const view = getEditorView();
+    if (view && editorFrame) {
+      try {
+        const textMap = buildTextMap(view.state.doc);
+        const offsetIndex = Math.max(0, Math.min(change.editedOffset, textMap.offsets.length - 1));
+        const docPos = textMap.offsets[offsetIndex];
+        if (typeof docPos === 'number') {
+          const block = resolveBlockAnchor(docPos, view);
+          if (block) {
+            const frameRect = editorFrame.getBoundingClientRect();
+            const blockRect = block.blockElement.getBoundingClientRect();
+            const top = blockRect.top - frameRect.top;
+            editorShell.scrollTo({
+              top: Math.max(0, Math.round(top - 96)),
+              behavior: 'auto',
+            });
+            return;
+          }
+        }
+      } catch {
+        // Fall back to line-height estimate below.
+      }
     }
+
+    scrollToLine(change.location.line);
   }
 
   /**
@@ -475,27 +445,28 @@
 <div
   class="manuscript-host"
   bind:this={editorShell}
-  onscroll={handleScroll}
 >
   <div class="editor-frame" bind:this={editorFrame}>
-    <div class="anchor-layer" aria-hidden="true">
-      {#each anchorMarks as mark (mark.annotationId)}
-        <div
-          class="anchor-mark"
-          style={`top:${mark.top}px;`}
-        >
-          <button
-            type="button"
-            class="anchor-hit"
-            class:selected={mark.selected}
-            onclick={(event) => handleAnchorClick(mark, event)}
-            aria-label={`Jump to note ${mark.displayIndex}`}
+    {#if anchorMarks.length > 0}
+      <div class="anchor-layer" role="region" aria-label="Saved note markers">
+        {#each anchorMarks as mark (mark.annotationId)}
+          <div
+            class="anchor-mark"
+            style={`top:${mark.top}px;`}
           >
-            <span class="anchor-badge">{mark.displayIndex}</span>
-          </button>
-        </div>
-      {/each}
-    </div>
+            <button
+              type="button"
+              class="anchor-hit"
+              class:selected={mark.selected}
+              onclick={(event) => handleAnchorClick(mark, event)}
+              aria-label={`Jump to note ${mark.displayIndex}`}
+            >
+              <span class="anchor-badge">{mark.displayIndex}</span>
+            </button>
+          </div>
+        {/each}
+      </div>
+    {/if}
 
     <div class="editor-surface">
       <div class="editor-root" bind:this={editorRoot}></div>
@@ -509,7 +480,7 @@
     width: 100%;
     min-width: 0;
     background: var(--canvas);
-    padding: var(--space-12) var(--space-12) 96px;
+    padding: var(--space-10) clamp(24px, 4vw, 48px) 96px clamp(12px, 2vw, 24px);
     overflow-y: auto;
     overflow-x: hidden;
   }
@@ -547,7 +518,7 @@
 
   .anchor-hit {
     position: absolute;
-    right: var(--space-3);
+    right: var(--space-2);
     top: 0.2rem;
     height: 1.25rem;
     padding: 0;
@@ -561,9 +532,11 @@
     border-radius: var(--radius-sm);
   }
 
-  .anchor-hit:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
+  /* Extend clickable area without disturbing gutter alignment or adjacent stacked markers. */
+  .anchor-hit::before {
+    content: '';
+    position: absolute;
+    inset: -5px -6px;
   }
 
   .anchor-badge {
@@ -582,13 +555,20 @@
     font-variant-numeric: tabular-nums;
     line-height: 1;
     white-space: nowrap;
-    transition: background-color var(--transition-fast), color var(--transition-fast);
+    transition:
+      background-color var(--transition-fast),
+      color var(--transition-fast),
+      transform 140ms var(--ease);
   }
 
   .anchor-hit:hover .anchor-badge,
   .anchor-hit.selected .anchor-badge {
     background: var(--accent);
     color: var(--on-accent);
+  }
+
+  .anchor-hit:active .anchor-badge {
+    transform: scale(0.94);
   }
 
   .editor-root :global(.milkdown),
@@ -612,6 +592,7 @@
     font-weight: 600;
     line-height: 1.15;
     letter-spacing: -0.02em;
+    text-wrap: balance;
     margin: 0 0 var(--space-6);
   }
 
@@ -620,6 +601,7 @@
     font-weight: 600;
     line-height: 1.25;
     letter-spacing: -0.015em;
+    text-wrap: balance;
     margin: var(--space-10) 0 var(--space-3);
   }
 
@@ -627,6 +609,7 @@
     font-size: 18px;
     font-weight: 600;
     line-height: 1.3;
+    text-wrap: balance;
     margin: var(--space-8) 0 var(--space-2);
   }
 
@@ -736,10 +719,5 @@
 
   .editor-root :global(.struck.selected) {
     background: var(--selected-bg);
-  }
-
-  .editor-root :global(.struck:focus-visible) {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
   }
 </style>
