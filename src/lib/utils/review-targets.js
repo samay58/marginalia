@@ -1,4 +1,5 @@
 import { hashText } from './diff-render-state.js';
+import { normalizeText, textSimilarity } from './text.js';
 
 const REATTACH_THRESHOLD = 0.74;
 const REATTACH_MARGIN = 0.12;
@@ -57,62 +58,6 @@ const REATTACH_MARGIN = 0.12;
  * @property {'low' | 'medium' | 'high'} priority
  * @property {'active' | 'saved' | 'discarded'} status
  */
-
-/**
- * @param {string} text
- * @returns {string}
- */
-function normalize(text) {
-  return String(text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
-}
-
-/**
- * @param {string} text
- * @returns {Map<string, number>}
- */
-function bigrams(text) {
-  const normalized = normalize(text);
-  const grams = new Map();
-  if (!normalized) return grams;
-  if (normalized.length === 1) {
-    grams.set(normalized, 1);
-    return grams;
-  }
-  for (let index = 0; index < normalized.length - 1; index++) {
-    const gram = normalized.slice(index, index + 2);
-    grams.set(gram, (grams.get(gram) || 0) + 1);
-  }
-  return grams;
-}
-
-/**
- * @param {string} left
- * @param {string} right
- * @returns {number}
- */
-function similarity(left, right) {
-  const a = normalize(left);
-  const b = normalize(right);
-  if (!a || !b) return 0;
-  if (a === b) return 1;
-  if (a.includes(b) || b.includes(a)) {
-    return Math.min(a.length, b.length) / Math.max(a.length, b.length);
-  }
-
-  const leftGrams = bigrams(a);
-  const rightGrams = bigrams(b);
-  if (leftGrams.size === 0 || rightGrams.size === 0) return 0;
-
-  let intersection = 0;
-  let leftCount = 0;
-  let rightCount = 0;
-  for (const count of leftGrams.values()) leftCount += count;
-  for (const count of rightGrams.values()) rightCount += count;
-  for (const [gram, count] of leftGrams) {
-    intersection += Math.min(count, rightGrams.get(gram) || 0);
-  }
-  return (2 * intersection) / (leftCount + rightCount);
-}
 
 /**
  * @param {string} text
@@ -191,7 +136,7 @@ function buildDescriptorFromChanges(changes, editedText) {
   const context = contextAround(editedText, offsetStart);
   const line = lineContext(editedText, lineStart);
   const typeSignature = sorted.map((change) => change.type).join('+') || 'change';
-  const normalizedExcerpt = normalize([beforeExcerpt, afterExcerpt || fallbackExcerpt].join(' -> '));
+  const normalizedExcerpt = normalizeText([beforeExcerpt, afterExcerpt || fallbackExcerpt].join(' -> '));
 
   return {
     typeSignature,
@@ -210,7 +155,7 @@ function buildDescriptorFromChanges(changes, editedText) {
     markdownPath: null,
     prosemirrorPosStart: null,
     prosemirrorPosEnd: null,
-    preview: normalize(afterExcerpt || beforeExcerpt || fallbackExcerpt),
+    preview: normalizeText(afterExcerpt || beforeExcerpt || fallbackExcerpt),
     lastChangeId: last?.id || null,
   };
 }
@@ -341,7 +286,7 @@ export function createRangeReviewTarget({
     typeSignature: 'range',
     beforeExcerpt: '',
     afterExcerpt: selectedText || editedText.slice(offsetStart, offsetEnd),
-    normalizedExcerpt: normalize(selectedText || editedText.slice(offsetStart, offsetEnd)),
+    normalizedExcerpt: normalizeText(selectedText || editedText.slice(offsetStart, offsetEnd)),
     blockKey: line.blockKey,
     blockTextBefore: line.beforeLine,
     blockTextAfter: line.lineText,
@@ -354,7 +299,7 @@ export function createRangeReviewTarget({
     markdownPath: null,
     prosemirrorPosStart: null,
     prosemirrorPosEnd: null,
-    preview: normalize(selectedText),
+    preview: normalizeText(selectedText),
   };
   const timestamp = new Date().toISOString();
   return {
@@ -383,7 +328,7 @@ export function createReviewTargetFromSemanticChange(semanticChange, { documentE
     typeSignature: `semantic:${semanticChange.type}`,
     beforeExcerpt: before,
     afterExcerpt: after,
-    normalizedExcerpt: normalize(`${semanticChange.context} ${before} ${after}`),
+    normalizedExcerpt: normalizeText(`${semanticChange.context} ${before} ${after}`),
     blockKey: hashText(`${semanticChange.line}|${semanticChange.context}`),
     blockTextBefore: '',
     blockTextAfter: semanticChange.context || '',
@@ -422,7 +367,7 @@ export function createGlobalReviewTarget({ note, documentEpoch }) {
     typeSignature: 'global',
     beforeExcerpt: '',
     afterExcerpt: note || 'Session note',
-    normalizedExcerpt: normalize(note || 'Session note'),
+    normalizedExcerpt: normalizeText(note || 'Session note'),
     blockKey: 'global',
     blockTextBefore: '',
     blockTextAfter: '',
@@ -435,7 +380,7 @@ export function createGlobalReviewTarget({ note, documentEpoch }) {
     markdownPath: null,
     prosemirrorPosStart: null,
     prosemirrorPosEnd: null,
-    preview: normalize(note || 'Session note'),
+    preview: normalizeText(note || 'Session note'),
   };
   const timestamp = new Date().toISOString();
   return {
@@ -457,7 +402,7 @@ export function createGlobalReviewTarget({ note, documentEpoch }) {
  * @param {any} groupDescriptor
  */
 function scoreDescriptor(targetDescriptor, groupDescriptor) {
-  const excerptScore = similarity(
+  const excerptScore = textSimilarity(
     targetDescriptor.normalizedExcerpt || targetDescriptor.afterExcerpt || targetDescriptor.beforeExcerpt,
     groupDescriptor.normalizedExcerpt || groupDescriptor.afterExcerpt || groupDescriptor.beforeExcerpt
   );
@@ -466,8 +411,8 @@ function scoreDescriptor(targetDescriptor, groupDescriptor) {
   const blockScore =
     targetDescriptor.blockKey && targetDescriptor.blockKey === groupDescriptor.blockKey ? 0.16 : 0;
   const contextScore =
-    similarity(targetDescriptor.contextBefore || '', groupDescriptor.contextBefore || '') * 0.08 +
-    similarity(targetDescriptor.contextAfter || '', groupDescriptor.contextAfter || '') * 0.08;
+    textSimilarity(targetDescriptor.contextBefore || '', groupDescriptor.contextBefore || '') * 0.08 +
+    textSimilarity(targetDescriptor.contextAfter || '', groupDescriptor.contextAfter || '') * 0.08;
   const linePenalty =
     typeof targetDescriptor.lineStart === 'number' && typeof groupDescriptor.lineStart === 'number'
       ? Math.min(Math.abs(targetDescriptor.lineStart - groupDescriptor.lineStart), 6) * 0.03
@@ -487,12 +432,6 @@ export function resolveReviewTargets(targets, diffSnapshot, editedText = '') {
     ? diffSnapshot.groups
     : createChangeGroups(diffSnapshot?.changes || [], editedText);
   const changesById = new Set((/** @type {Change[]} */ (diffSnapshot?.changes || [])).map((change) => change.id));
-  const groupsByChangeId = new Map();
-  for (const group of groups) {
-    for (const changeId of group.changeIds || []) {
-      groupsByChangeId.set(changeId, group);
-    }
-  }
 
   return (targets || []).map((target) => {
     if (target.kind === 'global' || target.kind === 'range' || target.kind === 'semantic_change') {

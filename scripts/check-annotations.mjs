@@ -5,8 +5,14 @@ import { computeDiff } from '../src/lib/utils/diff.js';
 import {
   createAnnotationRecord,
   isVisibleChange,
+  reanchorAnnotation,
   resolveAnnotations,
 } from '../src/lib/utils/annotations.js';
+import {
+  createChangeGroups,
+  createReviewTargetFromGroup,
+  resolveReviewTargets,
+} from '../src/lib/utils/review-targets.js';
 
 function testExactAnnotationResolution() {
   const original = 'alpha\nbeta\ngamma';
@@ -89,11 +95,62 @@ function testWhitespaceOnlyChangeDoesNotCreateActiveTarget() {
   assert.equal(diff.changes.filter(isVisibleChange).length, 0, 'expected whitespace-only diff to be invisible');
 }
 
+function testReanchorClearsStaleTargetId() {
+  const original = 'alpha\nbeta\ngamma';
+  const firstEdit = 'alpha\nbeta revised\ngamma';
+  const secondEdit = 'alpha\nbeta\ngamma expanded';
+
+  const firstDiff = computeDiff(original, firstEdit, []);
+  const firstGroups = createChangeGroups(firstDiff.changes, firstEdit);
+  const firstTarget = createReviewTargetFromGroup(firstGroups[0], {
+    editedText: firstEdit,
+    documentEpoch: 1,
+  });
+  const note = createAnnotationRecord({
+    change: firstGroups[0].changes[0],
+    editedText: firstEdit,
+    rationale: 'Tighten phrasing.',
+    reviewTarget: firstTarget,
+  });
+
+  const secondDiff = computeDiff(original, secondEdit, firstDiff.changes, firstDiff._editedText);
+  const secondGroups = createChangeGroups(secondDiff.changes, secondEdit);
+  const staleTargets = resolveReviewTargets([firstTarget], { ...secondDiff, groups: secondGroups }, secondEdit);
+  assert.equal(staleTargets[0]?.status, 'stale', 'original target should go stale after rewrite');
+
+  const newChange = secondDiff.changes.find((entry) => entry.text.includes('expanded'));
+  assert.ok(newChange, 'expected new change in second diff');
+
+  // Reanchoring without a replacement review target must clear the stale targetId
+  // so resolution does not stay pinned to the dead target.
+  const reanchoredWithoutTarget = reanchorAnnotation(note, newChange, secondEdit, null);
+  assert.equal(reanchoredWithoutTarget.targetId, null, 'reanchor without target should clear stale targetId');
+  const resolvedWithoutTarget = resolveAnnotations([reanchoredWithoutTarget], secondDiff, secondEdit, staleTargets);
+  assert.equal(resolvedWithoutTarget[0]?.status, 'active', 'reanchored note should resolve active');
+  assert.equal(resolvedWithoutTarget[0]?.resolvedChangeId, newChange.id);
+
+  // Reanchoring onto a new active review target binds to the new target cleanly.
+  const newTarget = createReviewTargetFromGroup(secondGroups[0], {
+    editedText: secondEdit,
+    documentEpoch: 2,
+  });
+  const activeTargets = resolveReviewTargets(
+    [firstTarget, newTarget],
+    { ...secondDiff, groups: secondGroups },
+    secondEdit
+  );
+  const reanchoredWithTarget = reanchorAnnotation(note, newChange, secondEdit, newTarget);
+  const resolvedWithTarget = resolveAnnotations([reanchoredWithTarget], secondDiff, secondEdit, activeTargets);
+  assert.equal(resolvedWithTarget[0]?.status, 'active');
+  assert.equal(resolvedWithTarget[0]?.annotation.targetId, newTarget.id);
+}
+
 function main() {
   testExactAnnotationResolution();
   testAnnotationReattachesAfterOffsetShift();
   testAmbiguousDuplicateChangeBecomesStale();
   testWhitespaceOnlyChangeDoesNotCreateActiveTarget();
+  testReanchorClearsStaleTargetId();
   console.log('annotations: all checks passed');
 }
 

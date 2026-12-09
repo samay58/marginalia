@@ -71,12 +71,6 @@ fn close_window(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Parse CLI arguments and return the file path if provided
-#[tauri::command]
-fn get_cli_file_path(app: tauri::AppHandle) -> Option<String> {
-    app.state::<CliState>().options.file_path.clone()
-}
-
 #[tauri::command]
 fn get_cli_options(app: tauri::AppHandle) -> CliOptions {
     app.state::<CliState>().options.clone()
@@ -92,7 +86,6 @@ pub fn run() {
             write_file,
             save_bundle,
             get_home_dir,
-            get_cli_file_path,
             get_cli_options,
             close_window,
         ])

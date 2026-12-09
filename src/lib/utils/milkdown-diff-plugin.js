@@ -11,7 +11,7 @@ const diffPluginKey = new PluginKey('marginalia-diff');
  * @typedef {import('./diff.js').Change} Change
  * @typedef {import('./diff.js').DiffResult} DiffResult
  * @typedef {{ text: string, offsets: number[] }} TextMap
- * @typedef {(changeId: string, text: string, x: number, y: number) => void} ChangeClickHandler
+ * @typedef {(changeId: string, text: string, x: number, y: number, meta?: { changeType: 'deletion' | 'insertion', altKey: boolean }) => void} ChangeClickHandler
  */
 
 /**
@@ -40,9 +40,8 @@ function createDeletionWidget(change, selected = false) {
  * @param {TextMap} textMap
  * @param {DiffResult | null} diffResult
  * @param {string | null} selectedChangeId
- * @param {ChangeClickHandler | null} onClickChange
  */
-function createDiffDecorations(doc, textMap, diffResult, selectedChangeId, onClickChange) {
+function createDiffDecorations(doc, textMap, diffResult, selectedChangeId) {
   if (!diffResult || !diffResult.changes || diffResult.changes.length === 0) {
     return DecorationSet.empty;
   }
@@ -112,21 +111,14 @@ function createDiffDecorations(doc, textMap, diffResult, selectedChangeId, onCli
   return DecorationSet.create(doc, decorations);
 }
 
-/** @type {ChangeClickHandler | null} */
-let currentClickHandler = null;
-
 /**
  * Create the diff decoration plugin
- */
-/**
  * @param {() => DiffResult | null} getDiffResult
  * @param {ChangeClickHandler} onClickChange
  * @param {() => string | null} [getSelectedChangeId]
  */
 export function createDiffPlugin(getDiffResult, onClickChange, getSelectedChangeId = () => null) {
-  currentClickHandler = onClickChange;
-
-  return $prose((ctx) => {
+  return $prose(() => {
     return new Plugin({
       key: diffPluginKey,
 
@@ -151,7 +143,7 @@ export function createDiffPlugin(getDiffResult, onClickChange, getSelectedChange
             if (decision.action === 'clear') {
               return DecorationSet.empty;
             }
-            return createDiffDecorations(newState.doc, textMap, diffResult, getSelectedChangeId(), currentClickHandler);
+            return createDiffDecorations(newState.doc, textMap, diffResult, getSelectedChangeId());
           }
           // Normal keystroke: cheaply map existing decoration positions
           if (tr.docChanged) {
@@ -174,27 +166,32 @@ export function createDiffPlugin(getDiffResult, onClickChange, getSelectedChange
               : target instanceof Text
                 ? target.parentElement
                 : null;
-          if (targetElement && currentClickHandler) {
-            const changeEl = targetElement.closest('[data-change-id]');
-            if (!(changeEl instanceof HTMLElement)) {
-              return false;
-            }
-            const changeId = changeEl.dataset?.changeId;
-            const changeText = changeEl.dataset?.changeText;
-            const changeType = changeEl.dataset?.changeType;
+          if (!targetElement || !onClickChange) {
+            return false;
+          }
 
-            // Deletions are widget-only, so they always intercept the click.
-            // Insertions select their change and let the click fall through to
-            // normal caret placement, so inserted text stays editable.
-            if (changeType !== 'deletion' && changeType !== 'insertion') {
-              return false;
-            }
+          const changeEl = targetElement.closest('[data-change-id]');
+          if (!(changeEl instanceof HTMLElement)) {
+            return false;
+          }
+          const changeId = changeEl.dataset?.changeId;
+          const changeText = changeEl.dataset?.changeText;
+          const changeType = changeEl.dataset?.changeType;
 
-            if (changeId && changeText) {
-              const rect = changeEl.getBoundingClientRect();
-              currentClickHandler(changeId, changeText, rect.right + 8, rect.top);
-              return changeType === 'deletion';
-            }
+          // Deletions are read-only widgets and always intercept clicks.
+          // Bare clicks on insertions select the edit and let ProseMirror place
+          // the caret so text stays editable; Alt-click selects without moving the caret.
+          if (changeType !== 'deletion' && changeType !== 'insertion') {
+            return false;
+          }
+
+          if (changeId && changeText) {
+            const rect = changeEl.getBoundingClientRect();
+            onClickChange(changeId, changeText, rect.right + 8, rect.top, {
+              changeType,
+              altKey: event.altKey,
+            });
+            return changeType === 'deletion' || event.altKey;
           }
           return false;
         },

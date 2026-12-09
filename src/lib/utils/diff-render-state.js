@@ -1,5 +1,3 @@
-const textEncoder = new TextEncoder();
-
 /**
  * @param {string} text
  * @returns {string}
@@ -12,14 +10,6 @@ export function hashText(text) {
     hash = Math.imul(hash, 16777619);
   }
   return `h_${(hash >>> 0).toString(16).padStart(8, '0')}`;
-}
-
-/**
- * @param {string} text
- * @returns {number}
- */
-export function byteLength(text) {
-  return textEncoder.encode(String(text ?? '')).length;
 }
 
 /**
@@ -137,7 +127,6 @@ export function getDecorationUpdateDecision({
 }
 
 export default {
-  byteLength,
   createDiffSnapshot,
   getDecorationUpdateDecision,
   hashText,

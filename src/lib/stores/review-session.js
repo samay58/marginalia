@@ -86,6 +86,13 @@ export const debouncedEditedPlainText = writable('');
 let debounceTimer = null;
 const DIFF_DEBOUNCE_MS = 120;
 
+function clearDebounceTimer() {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+}
+
 /** @type {import('svelte/store').Writable<AnnotationRecord[]>} */
 export const annotations = writable([]);
 
@@ -133,10 +140,12 @@ let previousDiffSnapshot = null;
 let previousOriginalForSnapshot = '';
 let nextDiffEpoch = 0;
 
-/** Computed diff between original and edited PLAIN TEXT (what user sees) */
+/** Computed diff between original and edited PLAIN TEXT (what user sees).
+ * Reads documentEpoch non-reactively so typing debounce isn't bypassed on every keystroke. */
 export const diffResult = derived(
-  [originalPlainText, debouncedEditedPlainText, documentEpoch],
-  ([$originalText, $editedText, $documentEpoch]) => {
+  [originalPlainText, debouncedEditedPlainText],
+  ([$originalText, $editedText]) => {
+    const currentDocumentEpoch = get(documentEpoch);
     // Wait until both stores have content (avoid race condition during initialization)
     if (!$originalText || !$editedText) {
       previousDiffSnapshot = null;
@@ -154,7 +163,7 @@ export const diffResult = derived(
       const empty = {
         ...createDiffSnapshot({
           epoch,
-          documentEpoch: $documentEpoch,
+          documentEpoch: currentDocumentEpoch,
           originalText: $originalText,
           editedText: $editedText,
           changes: [],
@@ -182,7 +191,7 @@ export const diffResult = derived(
       ...next,
       ...createDiffSnapshot({
         epoch,
-        documentEpoch: $documentEpoch,
+        documentEpoch: currentDocumentEpoch,
         originalText: $originalText,
         editedText: $editedText,
         changes: next.changes,
@@ -226,11 +235,8 @@ export const trivialChanges = derived(visibleChanges, ($changes) => {
   return $changes.filter((change) => isTrivialChange(change));
 });
 
-/** Grouped changes for display */
-export const changeGroups = derived(visibleChanges, ($changes) => {
-  if (!$changes) return [];
-  return createChangeGroups($changes, get(debouncedEditedPlainText) || '');
-});
+/** Grouped changes for display (already computed inside diffResult) */
+export const changeGroups = derived(diffResult, ($diff) => $diff?.groups || []);
 
 export const substantiveChangeGroups = derived(changeGroups, ($groups) => {
   return ($groups || []).filter((group) =>
@@ -324,6 +330,7 @@ export const selectedAnnotation = derived(
  * @param {string} content - File content (markdown)
  */
 export function initializeWithContent(path, content) {
+  clearDebounceTimer();
   const name = path.split('/').pop() || 'Untitled';
   const projectedPlainText = markdownToPlainText(content);
   previousDiffSnapshot = null;
@@ -356,6 +363,7 @@ export function initializeWithContent(path, content) {
  * @param {any} snapshot
  */
 export function restoreFromSnapshot(snapshot) {
+  clearDebounceTimer();
   const saved = /** @type {any} */ (snapshot || {});
   const restoredFilePath = saved.filePath || '';
   const restoredFilename =
@@ -450,6 +458,7 @@ export function restoreFromSnapshot(snapshot) {
  * @param {string} text
  */
 export function setOriginalPlainText(text) {
+  clearDebounceTimer();
   previousDiffSnapshot = null;
   previousOriginalForSnapshot = text;
   nextDiffEpoch = 0;
@@ -472,10 +481,23 @@ export function updatePlainText(text) {
   editedPlainText.set(text);
   documentEpoch.update((epoch) => epoch + 1);
   diffStatus.set('pending');
-  if (debounceTimer) clearTimeout(debounceTimer);
+  clearDebounceTimer();
   debounceTimer = setTimeout(() => {
+    debounceTimer = null;
     debouncedEditedPlainText.set(text);
   }, DIFF_DEBOUNCE_MS);
+}
+
+/**
+ * Synchronously flush any pending debounced plain-text update so finalization
+ * always computes the bundle against the latest keystroke.
+ */
+export function flushPlainTextDebounce() {
+  const latest = get(editedPlainText);
+  clearDebounceTimer();
+  if (get(debouncedEditedPlainText) !== latest) {
+    debouncedEditedPlainText.set(latest);
+  }
 }
 
 /**

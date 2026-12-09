@@ -1,3 +1,5 @@
+import { normalizeText, textSimilarity } from './text.js';
+
 const MIN_REATTACH_SCORE = 0.74;
 const MIN_SCORE_MARGIN = 0.12;
 
@@ -51,73 +53,14 @@ function createIdFragment() {
  * @param {string} text
  * @returns {string}
  */
-function normalize(text) {
-  return (text || '').replace(/\s+/g, ' ').trim().toLowerCase();
-}
-
-/**
- * @param {string} text
- * @returns {string}
- */
 function hashText(text) {
-  const input = normalize(text);
+  const input = normalizeText(text);
   let hash = 2166136261;
   for (let index = 0; index < input.length; index++) {
     hash ^= input.charCodeAt(index);
     hash = Math.imul(hash, 16777619);
   }
   return `a_${(hash >>> 0).toString(16).padStart(8, '0')}`;
-}
-
-/**
- * @param {string} text
- * @returns {Map<string, number>}
- */
-function buildBigrams(text) {
-  /** @type {Map<string, number>} */
-  const grams = new Map();
-  if (!text) return grams;
-  if (text.length === 1) {
-    grams.set(text, 1);
-    return grams;
-  }
-  for (let index = 0; index < text.length - 1; index++) {
-    const gram = text.slice(index, index + 2);
-    grams.set(gram, (grams.get(gram) || 0) + 1);
-  }
-  return grams;
-}
-
-/**
- * @param {string} left
- * @param {string} right
- * @returns {number}
- */
-function similarity(left, right) {
-  const a = normalize(left);
-  const b = normalize(right);
-  if (!a || !b) return 0;
-  if (a === b) return 1;
-  if (a.includes(b) || b.includes(a)) {
-    return Math.min(a.length, b.length) / Math.max(a.length, b.length);
-  }
-
-  const leftBigrams = buildBigrams(a);
-  const rightBigrams = buildBigrams(b);
-  if (leftBigrams.size === 0 || rightBigrams.size === 0) return 0;
-
-  let intersection = 0;
-  let leftCount = 0;
-  let rightCount = 0;
-
-  for (const count of leftBigrams.values()) leftCount += count;
-  for (const count of rightBigrams.values()) rightCount += count;
-
-  for (const [gram, count] of leftBigrams) {
-    intersection += Math.min(count, rightBigrams.get(gram) || 0);
-  }
-
-  return (2 * intersection) / (leftCount + rightCount);
 }
 
 /**
@@ -132,41 +75,12 @@ function clampLineNumber(line, lineCount) {
 }
 
 /**
- * @param {string} text
- * @param {number | null | undefined} lineNumber
- */
-function getLineContext(text, lineNumber) {
-  const lines = String(text || '').split(/\r?\n/);
-  const safeLine = clampLineNumber(lineNumber, lines.length);
-  const beforeLine = lines[safeLine - 2] || '';
-  const lineText = lines[safeLine - 1] || '';
-  const afterLine = lines[safeLine] || '';
-  return {
-    line: safeLine,
-    beforeLine,
-    lineText,
-    afterLine,
-    blockKey: hashText([beforeLine, lineText, afterLine].join('\n')),
-  };
-}
-
-/**
  * @param {Change} change
  * @param {string} editedText
  * @returns {AnnotationTarget}
  */
 export function buildAnnotationTarget(change, editedText) {
-  const context = getLineContext(editedText, change.location?.line || 1);
-  return {
-    changeId: change.id,
-    type: change.type === 'deletion' || change.type === 'insertion' ? change.type : null,
-    excerpt: change.text || '',
-    line: context.line,
-    beforeLine: context.beforeLine,
-    lineText: context.lineText,
-    afterLine: context.afterLine,
-    blockKey: context.blockKey,
-  };
+  return buildAnnotationTargetFromLines(change, String(editedText || '').split(/\r?\n/));
 }
 
 /**
@@ -259,13 +173,14 @@ export function createAnnotationRecord({
  * @returns {AnnotationRecord}
  */
 export function reanchorAnnotation(annotation, change, editedText, reviewTarget = null) {
-  const target = reviewTarget?.descriptor || annotation.targetSnapshot || null;
   return {
     ...annotation,
-    targetId: reviewTarget?.id || annotation.targetId || null,
-    targetKind: reviewTarget?.kind || annotation.targetKind || null,
+    // Drop a stale targetId when reanchoring without a replacement target so
+    // resolution falls back to the new change instead of re-reading the dead target.
+    targetId: reviewTarget ? reviewTarget.id : null,
+    targetKind: reviewTarget ? reviewTarget.kind : null,
     target: buildAnnotationTarget(change, editedText),
-    targetSnapshot: target,
+    targetSnapshot: reviewTarget ? reviewTarget.descriptor || null : null,
     resolution: {
       status: 'active',
       strategy: 'manual',
@@ -346,14 +261,14 @@ function scoreDescriptorMatch(target, descriptor) {
     return Number.NEGATIVE_INFINITY;
   }
 
-  const excerptScore = similarity(target.excerpt, descriptor.excerpt);
+  const excerptScore = textSimilarity(target.excerpt, descriptor.excerpt);
   if (excerptScore < 0.58) {
     return Number.NEGATIVE_INFINITY;
   }
 
-  const lineScore = similarity(target.lineText, descriptor.lineText);
-  const beforeScore = similarity(target.beforeLine, descriptor.beforeLine);
-  const afterScore = similarity(target.afterLine, descriptor.afterLine);
+  const lineScore = textSimilarity(target.lineText, descriptor.lineText);
+  const beforeScore = textSimilarity(target.beforeLine, descriptor.beforeLine);
+  const afterScore = textSimilarity(target.afterLine, descriptor.afterLine);
   const blockBonus = target.blockKey && target.blockKey === descriptor.blockKey ? 0.14 : 0;
   const linePenalty =
     typeof target.line === 'number' && typeof descriptor.line === 'number'

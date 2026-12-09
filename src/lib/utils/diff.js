@@ -1,4 +1,5 @@
 import DiffMatchPatch from 'diff-match-patch';
+import { normalizeText, textSimilarity } from './text.js';
 
 const dmp = new DiffMatchPatch();
 const TOKEN_PATTERN = /\s+|[\p{L}\p{N}][\p{L}\p{N}@._:/&+'’-]*|[^\s]/gu;
@@ -38,69 +39,6 @@ function generateChangeId(type, text, offset) {
     hash = ((hash << 5) - hash + input.charCodeAt(i)) | 0;
   }
   return 'c_' + Math.abs(hash).toString(36);
-}
-
-/**
- * Normalize text for fuzzy matching.
- * @param {string} text
- * @returns {string}
- */
-function normalizeText(text) {
-  return text.replace(/\s+/g, ' ').trim().toLowerCase();
-}
-
-/**
- * Build a multiset of character bigrams.
- * @param {string} text
- * @returns {Map<string, number>}
- */
-function buildBigrams(text) {
-  /** @type {Map<string, number>} */
-  const grams = new Map();
-  if (!text) return grams;
-  if (text.length === 1) {
-    grams.set(text, 1);
-    return grams;
-  }
-  for (let i = 0; i < text.length - 1; i++) {
-    const gram = text.slice(i, i + 2);
-    grams.set(gram, (grams.get(gram) || 0) + 1);
-  }
-  return grams;
-}
-
-/**
- * Compute a Sørensen-Dice-like similarity score for changed text.
- * @param {string} a
- * @param {string} b
- * @returns {number}
- */
-function textSimilarity(a, b) {
-  const left = normalizeText(a);
-  const right = normalizeText(b);
-  if (!left || !right) return 0;
-  if (left === right) return 1;
-  if (left.includes(right) || right.includes(left)) {
-    return Math.min(left.length, right.length) / Math.max(left.length, right.length);
-  }
-
-  const leftBigrams = buildBigrams(left);
-  const rightBigrams = buildBigrams(right);
-  if (leftBigrams.size === 0 || rightBigrams.size === 0) return 0;
-
-  let intersection = 0;
-  let leftCount = 0;
-  let rightCount = 0;
-
-  for (const count of leftBigrams.values()) leftCount += count;
-  for (const count of rightBigrams.values()) rightCount += count;
-
-  for (const [gram, leftGramCount] of leftBigrams) {
-    const rightGramCount = rightBigrams.get(gram) || 0;
-    intersection += Math.min(leftGramCount, rightGramCount);
-  }
-
-  return (2 * intersection) / (leftCount + rightCount);
 }
 
 /**
@@ -396,86 +334,6 @@ export function computeDiff(original, edited, previousChanges = [], previousEdit
   };
 }
 
-/**
- * Find contiguous change groups (deletion followed by insertion at same position)
- * These represent replacements
- * @param {Change[]} changes
- * @returns {Change[][]}
- */
-export function groupChanges(changes) {
-  /** @type {Change[][]} */
-  const groups = [];
-  /** @type {Change[]} */
-  let currentGroup = [];
-
-  for (let i = 0; i < changes.length; i++) {
-    const change = changes[i];
-    const prevChange = changes[i - 1];
-
-    if (currentGroup.length === 0) {
-      currentGroup.push(change);
-    } else {
-      // Check if this change is adjacent to the previous one
-      const lastInGroup = currentGroup[currentGroup.length - 1];
-      const sameLocation =
-        lastInGroup.location.line === change.location.line &&
-        lastInGroup.location.col === change.location.col;
-      const isReplacementPair =
-        lastInGroup.type === 'deletion' && change.type === 'insertion' && sameLocation;
-
-      if (isReplacementPair) {
-        currentGroup.push(change);
-      } else {
-        groups.push(currentGroup);
-        currentGroup = [change];
-      }
-    }
-  }
-
-  if (currentGroup.length > 0) {
-    groups.push(currentGroup);
-  }
-
-  return groups;
-}
-
-/**
- * Get lines that have changes
- * @param {Change[]} changes
- * @returns {Set<number>}
- */
-export function getLinesWithChanges(changes) {
-  const lines = new Set();
-  for (const change of changes) {
-    lines.add(change.location.line);
-    // For multi-line changes, add all lines
-    const newlines = (change.text.match(/\n/g) || []).length;
-    for (let i = 1; i <= newlines; i++) {
-      lines.add(change.location.line + i);
-    }
-  }
-  return lines;
-}
-
-/**
- * Create a summary of changes for display
- * @param {DiffResult} diffResult
- * @returns {string}
- */
-export function summarizeChanges(diffResult) {
-  const parts = [];
-  if (diffResult.deletions > 0) {
-    parts.push(`${diffResult.deletions} deletion${diffResult.deletions > 1 ? 's' : ''}`);
-  }
-  if (diffResult.insertions > 0) {
-    parts.push(`${diffResult.insertions} insertion${diffResult.insertions > 1 ? 's' : ''}`);
-  }
-  return parts.join(', ') || 'No changes';
-}
-
 export default {
   computeDiff,
-  groupChanges,
-  getLinesWithChanges,
-  summarizeChanges,
 };
