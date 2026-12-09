@@ -2,6 +2,27 @@
 
 All notable changes to Marginalia.
 
+## [0.2.1] - 2026-12-09
+
+### Fixed
+
+- Typing debounce in `review-session.js` no longer bypasses the 120ms timer on every keystroke (`documentEpoch` decoupled from `diffResult`).
+- Switching files or finalizing within 120ms of the last edit now cancels stale timers and flushes pending plain-text diffs before writing the bundle.
+- Prevented duplicate Milkdown mounts on initialization and added reactive `diffResult` decoration updates so recovered sessions render highlights immediately.
+- Fixed gutter note marker vertical drift while scrolling long drafts and resolved exact ProseMirror block positions when clicking rail items.
+- Fixed compact-mode bare clicks on inserted text stealing focus into the popover; bare clicks stay editable while deletions and `⌥`-clicks open the popover.
+- Made stale-note reattachment reachable via explicit `Reattach` mode and cleared stale `targetId` when reanchoring without a replacement target.
+- Fixed repeat `⌘/` wiping in-progress composer drafts, `⌘⇧R` no-oping in Focus mode, popover edge clamping against TopBar/StatusBar, and in-flight autosave close races.
+- Resolved relative file paths in `marginalia open ./draft.md` before macOS `open -W` launches with `/` working directory.
+
+### Changed
+
+- Ergonomics & polish: `⌘]` / `⌘[` edit stepping, modal focus traps + focus return on close, `inert` background behind modals, `Finishing…` button state, visible inline error banner, sub-200ms ease-out motion, origin-aware popovers, tactile press states, WCAG AA light-mode `--ink-3` contrast, raised dark-mode active segment pill, `0px`-aligned rail/rationale headers, and `before → after` replacement excerpts.
+- Anti-frivolous hook gating built into `hooks/post-write.sh`: requires 400+ prose words for `*-draft.md` `Write`s or explicit `<!-- REVIEW -->`, ignores routine `Edit`s, honors `<!-- NO-REVIEW -->`, skips scratch/tmp/archive dirs for auto-matches, and enforces a 30-minute per-file cooldown.
+- Removed `jq` / Homebrew dependency across hook, CLI, and checks (uses macOS `python3`).
+- Installer selects architecture-matching DMGs (`arm64` / `x86_64` / `universal`), falls back to `~/Applications` without `sudo` on non-admin Macs, clears Gatekeeper quarantine, and adds `marginalia doctor`.
+- Aligned the marketing site with the quiet monochrome `v0.2.0+` design and `3.1` / `1.1` bundle schemas.
+
 ## [0.2.0] - 2026-09-25
 
 ### Changed

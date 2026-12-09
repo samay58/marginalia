@@ -30,6 +30,7 @@ if [[ -z "${TAG}" ]]; then
   TAG="v${VERSION}"
 fi
 
+pnpm run verify
 pnpm tauri:build:dmg
 
 DMG_PATH="$(ls -t src-tauri/target/release/bundle/dmg/*.dmg 2>/dev/null | head -1 || true)"

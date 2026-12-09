@@ -117,8 +117,9 @@ The v2 "clunky" retro chrome (navy title bars, bevels, keycaps, serif manuscript
 
 - Diffs are computed from rendered plain text, not raw markdown.
 - Whitespace-only changes are filtered from the visible review surface.
-- Clicking inserted text selects that change and still places the caret, so inserted text stays editable. Only deletion widgets intercept the click.
-- Escape closes the topmost layer (help, popover, references, composer, session notes). With nothing open it finishes the review.
+- Clicking inserted text selects that change and still places the caret, so inserted text stays editable (`⌥`-click selects an insertion without moving the caret and opens the compact popover). Only deletion widgets intercept bare clicks.
+- `⌘]` and `⌘[` step through edits in document order in browse mode.
+- Escape closes the topmost layer (help, popover, references, stale-reattach mode, composer, session notes). With nothing open it finishes the review.
 - Selecting an edit must not focus or reopen the rationale composer.
 - Saved manuscript markers are keyed by stable annotation IDs and grouped by block, not mutable geometry buckets.
 
@@ -139,11 +140,12 @@ Contents:
 `hooks/post-write.sh` is a Claude Code post-write hook with single-instance queueing.
 
 Trigger rules (default):
-- file ends with `-draft.md`
-- file contains `<!-- REVIEW -->`
-- `MARGINALIA_REVIEW_REGEX` env var overrides both
+- `Write` to `*-draft.md` with >= 400 prose words (`MARGINALIA_MIN_WORDS`, frontmatter/code/comments excluded; skips `/tmp`, `scratchpad`, `_archive`, hidden dirs)
+- `Write` to a file containing `<!-- REVIEW -->`, or an `Edit` that newly inserts `<!-- REVIEW -->`
+- `<!-- NO-REVIEW -->` always suppresses review; routine `Edit` calls never trigger; 30-minute per-file cooldown (`MARGINALIA_COOLDOWN_MINUTES`)
+- `MARGINALIA_REVIEW_REGEX` env var overrides default word/path/cooldown gates
 
-Key env vars: `MARGINALIA_REVIEW_MODE` (sync/async), `MARGINALIA_QUEUE_DIR`, `MARGINALIA_BIN_OVERRIDE`.
+Key env vars: `MARGINALIA_REVIEW_MODE` (sync/async), `MARGINALIA_MIN_WORDS`, `MARGINALIA_COOLDOWN_MINUTES`, `MARGINALIA_STATE_DIR`, `MARGINALIA_QUEUE_DIR`, `MARGINALIA_BIN_OVERRIDE`.
 
 The hook enqueues requests and processes them one at a time. It writes a status JSON, then emits a hook response directing the agent to read `summary_for_agent.md`.
 

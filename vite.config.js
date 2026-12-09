@@ -7,6 +7,19 @@ const host = /** @type {any} */ (globalThis).process?.env?.TAURI_DEV_HOST;
 export default defineConfig(async () => ({
   plugins: [sveltekit()],
 
+  build: {
+    rollupOptions: {
+      output: {
+        /** @param {string} id */
+        manualChunks(id) {
+          if (id.includes('node_modules/@milkdown/') || id.includes('node_modules/prosemirror-')) {
+            return 'editor-vendor';
+          }
+        },
+      },
+    },
+  },
+
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
   // 1. prevent Vite from obscuring rust errors

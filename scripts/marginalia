@@ -76,16 +76,18 @@ PY
 }
 
 ensure_hook_script() {
-  if [[ -x "${HOOK_PATH}" ]]; then
-    return
-  fi
-
   mkdir -p "${HOOK_DIR}"
   local sibling_hook="${SCRIPT_DIR}/../hooks/post-write.sh"
   if [[ -f "${sibling_hook}" ]]; then
-    log "Installing hook from local repo to ${HOOK_PATH}"
-    cp "${sibling_hook}" "${HOOK_PATH}"
-    chmod +x "${HOOK_PATH}"
+    if [[ ! -x "${HOOK_PATH}" ]] || ! cmp -s "${sibling_hook}" "${HOOK_PATH}"; then
+      log "Installing hook from local repo to ${HOOK_PATH}"
+      cp "${sibling_hook}" "${HOOK_PATH}"
+      chmod +x "${HOOK_PATH}"
+    fi
+    return
+  fi
+
+  if [[ -x "${HOOK_PATH}" ]]; then
     return
   fi
 
