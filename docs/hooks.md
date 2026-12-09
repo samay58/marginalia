@@ -31,9 +31,9 @@ If `bundle_path` is present, feed this file back into the agent:
 
 The bundled `hooks/post-write.sh` is a Claude Code `PostToolUse` adapter. It:
 
-- matches `*-draft.md` files or files containing `<!-- REVIEW -->`,
-- queues concurrent review requests,
-- launches exactly one Marginalia window at a time,
+- triggers on `Write` to `*-draft.md` with at least 400 prose words (`MARGINALIA_MIN_WORDS`), or explicit `<!-- REVIEW -->` (on `Write`, or newly inserted by `Edit`),
+- skips `<!-- NO-REVIEW -->`, routine `Edit` calls, scratch/tmp/archive directories for auto-matches, and recently reviewed files during a 30-minute cooldown (`MARGINALIA_COOLDOWN_MINUTES`),
+- queues concurrent review requests and launches one Marginalia window at a time,
 - emits hook context telling Claude to read `summary_for_agent.md`.
 
 Install with:

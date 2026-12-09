@@ -1,10 +1,16 @@
 <script>
+  import { onDestroy } from 'svelte';
+
   /** @type {{ label?: string, value: string, hint?: string }} */
   let { label = '', value, hint = '' } = $props();
 
   let copied = $state(false);
   /** @type {ReturnType<typeof setTimeout> | null} */
-  let copiedTimeout = $state(null);
+  let copiedTimeout = null;
+
+  onDestroy(() => {
+    if (copiedTimeout) clearTimeout(copiedTimeout);
+  });
 
   async function copy() {
     const text = value || '';
@@ -45,7 +51,7 @@
         <span class="copy-hint">{hint}</span>
       {/if}
     </div>
-    <button class="copy-btn" type="button" onclick={copy} aria-label="Copy to clipboard">
+    <button class="copy-btn" type="button" onclick={copy} aria-label={label ? `Copy ${label}` : 'Copy to clipboard'}>
       {copied ? 'Copied' : 'Copy'}
     </button>
   </div>

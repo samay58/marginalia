@@ -30,41 +30,33 @@ Marginalia removes the translation step. Your edits become the feedback channel.
 
 ## Install
 
-Requires macOS and `jq`.
+macOS only. No Homebrew packages required.
 
 ```bash
-brew install jq
-curl -fsSL https://raw.githubusercontent.com/samay58/marginalia/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/samay58/marginalia/main/scripts/install.sh | bash -s -- --with-claude --global
 ```
 
-If the CLI lands in `~/.local/bin`, add that directory to `PATH`.
+This downloads the matching DMG for your Mac architecture, installs `Marginalia.app` (into `/Applications`, or `~/Applications` on non-admin Macs), puts `marginalia` on your `PATH`, and configures the Claude Code hook. Verify anytime with:
+
+```bash
+marginalia doctor
+```
 
 ## Hook setup
 
-Marginalia is designed to run from a post-write hook.
+Marginalia is designed to open only for drafts that deserve review, and never interrupt routine edits:
 
-Global Claude Code hook:
+- **Long-form drafts**: a `Write` to `*-draft.md` with at least 400 words of prose (frontmatter, code fences, and HTML comments excluded; configurable via `MARGINALIA_MIN_WORDS`).
+- **Explicit opt-in**: any markdown file containing `<!-- REVIEW -->` (on `Write`, or newly inserted via `Edit`).
+- **Anti-loop protection**: routine `Edit` calls never spawn the app, a 30-minute per-file cooldown (`MARGINALIA_COOLDOWN_MINUTES`) prevents re-triggering while the agent applies your feedback, `<!-- NO-REVIEW -->` always suppresses review, and automatic `*-draft.md` matching skips `/tmp`, `scratchpad`, `_archive`, and hidden directories.
 
-```bash
-marginalia init --global
-```
-
-Project-local hook:
+Switch hook scope or mode anytime:
 
 ```bash
-marginalia init
+marginalia init --global          # blocking (default)
+marginalia init --global --async  # non-blocking, queued
+marginalia init --project         # current repo only
 ```
-
-Async hook mode:
-
-```bash
-marginalia init --async
-```
-
-Default trigger rules:
-
-- files ending in `-draft.md`
-- files containing `<!-- REVIEW -->`
 
 If your CLI supports post-write hooks, call `marginalia open <file> --out <status-path>` and feed the resulting `summary_for_agent.md` back into the agent. See [docs/hooks.md](docs/hooks.md) for Claude/Codex adapter notes.
 
@@ -118,7 +110,8 @@ Current schema markers:
 
 | Key | Action |
 | --- | --- |
-| Click an edit | Select it, in the text or the change list |
+| Click an edit | Select it, in the text or the change list (`⌥`-click an insertion to select without moving the cursor) |
+| `⌘ [` / `⌘ ]` | Jump to previous / next edit |
 | `⌘ /` | Explain the selected edit, or the one nearest the cursor |
 | `⌘ ⇧ R` | Show or hide the rationale panel |
 | `⌘ G` | Session notes for the whole draft |
