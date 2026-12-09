@@ -1,11 +1,26 @@
 <script>
-  /** @type {{ title: string, folder?: string, mode: 'review' | 'focus', onModeChange: (mode: 'review' | 'focus') => void, onHelp: () => void, onDone: () => void }} */
-  let { title, folder = '', mode, onModeChange, onHelp, onDone } = $props();
+  /** @type {{ title: string, folder?: string, mode: 'review' | 'focus', finishing?: boolean, onModeChange: (mode: 'review' | 'focus') => void, onHelp: () => void, onDone: () => void }} */
+  let { title, folder = '', mode, finishing = false, onModeChange, onHelp, onDone } = $props();
 
   const modes = /** @type {const} */ ([
     { id: 'review', label: 'Review' },
     { id: 'focus', label: 'Focus' },
   ]);
+
+  /** @param {KeyboardEvent} event */
+  function handleSegmentKeydown(event) {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const next = mode === 'review' ? 'focus' : 'review';
+    onModeChange(next);
+    const group = event.currentTarget;
+    if (group instanceof HTMLElement) {
+      queueMicrotask(() => {
+        const nextBtn = group.querySelector(`button[aria-checked="true"]`);
+        if (nextBtn instanceof HTMLElement) nextBtn.focus();
+      });
+    }
+  }
 </script>
 
 <header class="topbar" data-tauri-drag-region>
@@ -14,11 +29,12 @@
     {#if folder}<span class="folder" data-tauri-drag-region>{folder}</span>{/if}
   </div>
 
-  <div class="segmented" role="radiogroup" aria-label="View">
-    {#each modes as item}
+  <div class="segmented" role="radiogroup" aria-label="View" tabindex="-1" onkeydown={handleSegmentKeydown}>
+    {#each modes as item (item.id)}
       <button
         type="button"
         role="radio"
+        tabindex={mode === item.id ? 0 : -1}
         aria-checked={mode === item.id}
         class:active={mode === item.id}
         onclick={() => onModeChange(item.id)}
@@ -30,7 +46,9 @@
 
   <div class="actions">
     <button type="button" class="btn icon-btn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts" onclick={onHelp}>?</button>
-    <button type="button" class="btn btn-primary" onclick={onDone}>Done</button>
+    <button type="button" class="btn btn-primary" disabled={finishing} onclick={onDone}>
+      {finishing ? 'Finishing…' : 'Done'}
+    </button>
   </div>
 </header>
 

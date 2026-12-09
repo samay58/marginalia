@@ -11,7 +11,14 @@
   let textarea = $state(null);
 
   $effect(() => {
-    if (open) queueMicrotask(() => textarea?.focus());
+    if (!open || typeof document === 'undefined') return;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    queueMicrotask(() => textarea?.focus());
+    return () => {
+      if (previousFocus && previousFocus.isConnected) {
+        previousFocus.focus();
+      }
+    };
   });
 </script>
 
@@ -29,6 +36,7 @@
     <textarea
       bind:this={textarea}
       class="field"
+      aria-labelledby="session-notes-title"
       value={generalNotes}
       oninput={onNotesInput}
       placeholder="Shorter overall. Lead with the ask."

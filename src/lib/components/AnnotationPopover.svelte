@@ -66,6 +66,33 @@
     };
   });
 
+  $effect(() => {
+    if (!visible || typeof document === 'undefined') return;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    return () => {
+      if (previousFocus && previousFocus.isConnected) {
+        previousFocus.focus();
+      }
+    };
+  });
+
+  /** @param {KeyboardEvent} event */
+  function handlePopoverKeydown(event) {
+    if (event.key !== 'Tab' || !popoverEl) return;
+    const focusables = [...popoverEl.querySelectorAll('button, textarea, input, [tabindex]:not([tabindex="-1"])')]
+      .filter((el) => el instanceof HTMLElement && !el.hasAttribute('disabled'));
+    if (focusables.length === 0) return;
+    const first = /** @type {HTMLElement} */ (focusables[0]);
+    const last = /** @type {HTMLElement} */ (focusables[focusables.length - 1]);
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
   function handleSave() {
     const rationale = draft.trim();
     if (!changeId || !rationale) return;
@@ -86,7 +113,10 @@
     class="popover"
     style="left: {placement.left}px; top: {placement.top}px; transform-origin: {placement.origin};"
     role="dialog"
+    aria-modal="true"
     aria-label="Rationale"
+    tabindex="-1"
+    onkeydown={handlePopoverKeydown}
   >
     <AnnotationEditor
       excerpt={text}

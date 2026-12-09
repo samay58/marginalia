@@ -137,6 +137,8 @@
   let isHydratingSnapshot = $state(false);
   let hasInitialDocument = $state(false);
   let degradedMode = $state(false);
+  let errorNotice = $state('');
+  let finishing = $state(false);
   const tauriAvailable = (() => {
     try {
       // @ts-expect-error present only in Tauri runtime
@@ -482,6 +484,7 @@
   /** @param {string} path */
   async function loadDocumentFromPath(path) {
     const content = await invoke('read_file', { path });
+    errorNotice = '';
     degradedMode = false;
     degradedReasons = [];
     notesExpanded = false;
@@ -794,6 +797,7 @@ Open a lightweight review surface directly from the CLI session, capture edits +
       return false;
     } catch (e) {
       console.error('Error picking file:', e);
+      errorNotice = `Could not open file: ${e instanceof Error ? e.message : String(e)}`;
       return false;
     }
   }
@@ -955,11 +959,10 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     }
   }
 
-  let finishing = false;
-
   async function handleDone() {
     if (finishing) return;
     finishing = true;
+    errorNotice = '';
     try {
       await finishReview();
     } finally {
@@ -1066,9 +1069,10 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     } catch (e) {
       setReviewStatus(degradedMode ? 'degraded' : 'reviewing');
       console.error('Error saving bundle:', e);
+      const errorMessage = e instanceof Error ? e.message : String(e);
+      errorNotice = `Could not save review bundle: ${errorMessage}. Your edits are still open.`;
       if (cliOutPath) {
         try {
-          const errorMessage = e instanceof Error ? e.message : String(e);
           await invoke('write_file', {
             path: cliOutPath,
             content: buildStatus('error', false, null, errorMessage)
@@ -1109,6 +1113,12 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     } else if (key === '/') {
       event.preventDefault();
       handleAnnotationShortcut();
+    } else if (key === ']') {
+      event.preventDefault();
+      stepChange(1);
+    } else if (key === '[') {
+      event.preventDefault();
+      stepChange(-1);
     } else if (event.shiftKey && key === 'r') {
       event.preventDefault();
       if (viewMode === 'focus') {
@@ -1137,7 +1147,7 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     } else if (reattachingAnnotationId) {
       reattachingAnnotationId = null;
     } else if (composerOpen) {
-      closeComposer();
+      closeComposer({ returnFocus: true });
     } else if (notesExpanded) {
       notesExpanded = false;
     } else {
@@ -1186,7 +1196,7 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     });
   }
 
-  function closeComposer({ discardDraft = true } = {}) {
+  function closeComposer({ discardDraft = true, returnFocus = false } = {}) {
     if (discardDraft && composerDraftId) {
       discardRationaleDraft(composerDraftId);
     }
@@ -1194,6 +1204,32 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     composerDraft = '';
     composerDraftId = '';
     composerTargetId = '';
+    if (returnFocus) {
+      queueMicrotask(() => editorRef?.focus?.());
+    }
+  }
+
+  /**
+   * Step through substantive change groups (or all visible changes) in document order.
+   * @param {1 | -1} direction
+   */
+  function stepChange(direction) {
+    const items =
+      railGroups.length > 0
+        ? railGroups.map((group) => group.changes?.[0]).filter(Boolean)
+        : [...($visibleChanges || [])].sort((a, b) => a.editedOffset - b.editedOffset);
+    if (items.length === 0) return;
+
+    const currentIndex = $selectedChangeId
+      ? items.findIndex((item) => item.id === $selectedChangeId)
+      : -1;
+    const nextIndex =
+      currentIndex < 0
+        ? direction > 0
+          ? 0
+          : items.length - 1
+        : (currentIndex + direction + items.length) % items.length;
+    selectChange(items[nextIndex], { openPopover: false });
   }
 
   /**
@@ -1469,7 +1505,7 @@ Open a lightweight review surface directly from the CLI session, capture edits +
       target,
       rationale,
     });
-    closeComposer({ discardDraft: true });
+    closeComposer({ discardDraft: true, returnFocus: true });
   }
 
   function handleRemoveSelected() {
@@ -1569,15 +1605,25 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     </div>
   </div>
 {:else}
-  <div class="app">
+  <div class="app" inert={helpOpen || !!recoveryCandidate}>
     <TopBar
       title={titleParts.name}
       folder={titleParts.folder}
       mode={viewMode}
+      {finishing}
       onModeChange={(mode) => (viewMode = mode)}
       onHelp={() => (helpOpen = true)}
       onDone={handleDone}
     />
+
+    {#if errorNotice && !recoveryCandidate}
+      <div class="notice error" role="alert">
+        <span>{errorNotice}</span>
+        <button type="button" class="btn icon-btn" aria-label="Dismiss error" onclick={() => (errorNotice = '')}>
+          <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
+        </button>
+      </div>
+    {/if}
 
     {#if degradedMode && !recoveryCandidate}
       <p class="notice" role="status">Some highlights are unavailable. Editing, rationales and the bundle still work.</p>
@@ -1637,7 +1683,7 @@ Open a lightweight review surface directly from the CLI session, capture edits +
           onStartCompose={handleStartCompose}
           onDraftInput={handleComposeDraftInput}
           onSaveCompose={handleSaveCompose}
-          onCancelCompose={() => closeComposer()}
+          onCancelCompose={() => closeComposer({ returnFocus: true })}
           onRemoveSelected={handleRemoveSelected}
           onStartReattach={handleStartReattach}
           onCancelReattach={() => (reattachingAnnotationId = null)}
@@ -1713,15 +1759,25 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     display: flex;
     flex-direction: column;
     height: 100vh;
+    height: 100dvh;
     min-height: 0;
     background: var(--canvas);
   }
 
   .notice {
-    padding: var(--space-2) var(--space-5);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-3) var(--space-2) var(--space-5);
     border-bottom: 1px solid var(--rule);
     font-size: var(--text-sm);
     color: var(--ink-2);
+  }
+
+  .notice.error {
+    color: var(--danger);
+    background: var(--danger-soft);
   }
 
   .desk {

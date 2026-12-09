@@ -8,8 +8,35 @@
   let sheet = $state(null);
 
   $effect(() => {
-    if (open) queueMicrotask(() => sheet?.focus());
+    if (!open || typeof document === 'undefined') return;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    queueMicrotask(() => sheet?.focus());
+    return () => {
+      if (previousFocus && previousFocus.isConnected) {
+        previousFocus.focus();
+      }
+    };
   });
+
+  /** @param {KeyboardEvent} event */
+  function handleKeydown(event) {
+    if (event.key !== 'Tab' || !sheet) return;
+    const focusables = [...sheet.querySelectorAll('button, [href], input, textarea, [tabindex]:not([tabindex="-1"])')]
+      .filter((el) => el instanceof HTMLElement && !el.hasAttribute('disabled'));
+    if (focusables.length === 0) {
+      event.preventDefault();
+      return;
+    }
+    const first = /** @type {HTMLElement} */ (focusables[0]);
+    const last = /** @type {HTMLElement} */ (focusables[focusables.length - 1]);
+    if (event.shiftKey && (document.activeElement === first || document.activeElement === sheet)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
 </script>
 
 {#if open}
@@ -21,6 +48,7 @@
     aria-labelledby="help-title"
     tabindex="-1"
     bind:this={sheet}
+    onkeydown={handleKeydown}
   >
     <header>
       <h2 id="help-title">Keyboard shortcuts</h2>

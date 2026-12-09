@@ -28,6 +28,13 @@ body {
   overflow: auto;
 }
 
+button,
+a,
+input,
+textarea {
+  touch-action: manipulation;
+}
+
 button {
   font: inherit;
   color: inherit;
@@ -163,8 +170,14 @@ kbd {
   *,
   *::before,
   *::after {
-    transition-duration: 0ms !important;
-    animation-duration: 0ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+
+  .btn:active,
+  .btn-primary:active {
+    transform: none;
   }
 }
 

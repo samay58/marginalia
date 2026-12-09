@@ -58,6 +58,7 @@
     bind:this={textareaEl}
     class="field"
     rows="5"
+    aria-label="Rationale"
     value={value}
     placeholder="Why did you make this change?"
     oninput={handleInput}

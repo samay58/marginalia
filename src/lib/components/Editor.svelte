@@ -338,6 +338,10 @@
     }
   });
 
+  export function focus() {
+    getEditorView()?.focus();
+  }
+
   export function undo() {
     const view = getEditorView();
     if (!view) return;
