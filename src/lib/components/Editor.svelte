@@ -2,6 +2,7 @@
   import { onDestroy } from 'svelte';
   import { Editor, rootCtx, defaultValueCtx, editorViewCtx } from '@milkdown/core';
   import { commonmark } from '@milkdown/preset-commonmark';
+  import { gfm } from '@milkdown/preset-gfm';
   import { listener, listenerCtx } from '@milkdown/plugin-listener';
   import * as milkdownUtils from '@milkdown/utils';
   import { createDiffPlugin, triggerDiffUpdate } from '../utils/milkdown-diff-plugin.js';
@@ -11,11 +12,12 @@
 
   /** @typedef {{ annotationId: string, changeId: string, displayIndex: number, top: number, selected: boolean }} AnchorMark */
 
-  /** @type {{ initialContent?: string, diffResult?: any, annotationEntries?: any[], selectedAnnotationId?: string | null, selectedChangeId?: string | null, onChange?: (content: string) => void, onPlainTextChange?: (text: string) => void, onInitialRender?: (text: string) => void, onLineChange?: (lineNumber: number) => void, getDiffResult?: () => any, onClickChange?: (changeId: string, text: string, x: number, y: number, meta?: { changeType: 'deletion' | 'insertion', altKey: boolean }) => void, onSelectAnchor?: (annotationId: string, x: number, y: number) => void, onRuntimeError?: (code: string, detail: string) => void }} */
+  /** @type {{ initialContent?: string, diffResult?: any, annotationEntries?: any[], annotatedChangeIds?: Set<string>, selectedAnnotationId?: string | null, selectedChangeId?: string | null, onChange?: (content: string) => void, onPlainTextChange?: (text: string) => void, onInitialRender?: (text: string) => void, onLineChange?: (lineNumber: number) => void, getDiffResult?: () => any, onClickChange?: (changeId: string, text: string, x: number, y: number, meta?: { changeType: 'deletion' | 'insertion', altKey: boolean }) => void, onSelectAnchor?: (annotationId: string, x: number, y: number) => void, onRuntimeError?: (code: string, detail: string) => void }} */
   let {
     initialContent = '',
     diffResult = null,
     annotationEntries = [],
+    annotatedChangeIds = new Set(),
     selectedAnnotationId = null,
     selectedChangeId = null,
     onChange = () => {},
@@ -57,6 +59,9 @@
   /** @type {ResizeObserver | null} */
   let resizeObserver = null;
   let anchorRefreshHandle = 0;
+  let lineUpdateHandle = 0;
+  let lastLineAnchor = -1;
+  let lastReportedLine = -1;
 
   function getEditorView() {
     if (!editor || !isReady) return null;
@@ -108,7 +113,7 @@
       return null;
     }
 
-    const blockElement = element.closest('p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, hr');
+    const blockElement = element.closest('p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, hr, tr, td, th, table');
     if (!(blockElement instanceof HTMLElement)) {
       return null;
     }
@@ -227,10 +232,18 @@
           });
         })
         .use(commonmark)
+        .use(gfm)
         .use(historyPlugin)
         .use(historyKeymapPlugin)
         .use(listener)
-        .use(createDiffPlugin(getDiffResult, onClickChange, () => selectedChangeId))
+        .use(
+          createDiffPlugin(
+            getDiffResult,
+            onClickChange,
+            () => selectedChangeId,
+            () => annotatedChangeIds
+          )
+        )
         .create();
 
       if (destroyed) {
@@ -253,8 +266,8 @@
         queueAnchorRefresh();
       }, 50);
 
-      editorRoot.addEventListener('click', updateLineNumber, { passive: true });
-      editorRoot.addEventListener('keyup', updateLineNumber, { passive: true });
+      editorRoot.addEventListener('click', scheduleLineNumberUpdate, { passive: true });
+      editorRoot.addEventListener('keyup', scheduleLineNumberUpdate, { passive: true });
     } catch (error) {
       reportRuntimeError('editor_init_failed', error);
     } finally {
@@ -262,11 +275,25 @@
     }
   }
 
+  function scheduleLineNumberUpdate() {
+    if (typeof window === 'undefined') {
+      updateLineNumber();
+      return;
+    }
+    if (lineUpdateHandle) return;
+    lineUpdateHandle = window.requestAnimationFrame(() => {
+      lineUpdateHandle = 0;
+      updateLineNumber();
+    });
+  }
+
   function updateLineNumber() {
     const view = getEditorView();
     if (!view) return;
     try {
       const pos = view.state.selection.anchor;
+      if (pos === lastLineAnchor) return;
+      lastLineAnchor = pos;
       const doc = view.state.doc;
       let line = 1;
       doc.descendants((node, nodePos) => {
@@ -274,7 +301,11 @@
         if (node.isTextblock) line++;
         return true;
       });
-      onLineChange(Math.max(1, line));
+      const nextLine = Math.max(1, line);
+      if (nextLine !== lastReportedLine) {
+        lastReportedLine = nextLine;
+        onLineChange(nextLine);
+      }
     } catch (error) {
       reportRuntimeError('editor_line_tracking_failed', error);
     }
@@ -301,10 +332,13 @@
     if (anchorRefreshHandle && typeof window !== 'undefined') {
       window.cancelAnimationFrame(anchorRefreshHandle);
     }
+    if (lineUpdateHandle && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(lineUpdateHandle);
+    }
     resizeObserver?.disconnect();
     if (editorRoot) {
-      editorRoot.removeEventListener('click', updateLineNumber);
-      editorRoot.removeEventListener('keyup', updateLineNumber);
+      editorRoot.removeEventListener('click', scheduleLineNumberUpdate);
+      editorRoot.removeEventListener('keyup', scheduleLineNumberUpdate);
     }
     editor?.destroy();
   });
@@ -316,10 +350,11 @@
     }
   });
 
-  // Refresh ProseMirror decorations whenever diff snapshot, selection, or readiness updates.
+  // Refresh ProseMirror decorations whenever diff snapshot, selection, annotations, or readiness updates.
   $effect(() => {
     diffResult;
     selectedChangeId;
+    annotatedChangeIds;
     if (isReady && editor) {
       try {
         triggerDiffUpdate(editor);
@@ -483,8 +518,8 @@
     flex: 1;
     width: 100%;
     min-width: 0;
-    background: var(--canvas);
-    padding: var(--space-10) clamp(24px, 4vw, 48px) 96px clamp(12px, 2vw, 24px);
+    background: var(--manuscript-bg);
+    padding: var(--space-10) clamp(24px, 4vw, 52px) 104px clamp(12px, 2vw, 28px);
     overflow-y: auto;
     overflow-x: hidden;
   }
@@ -495,13 +530,20 @@
     margin: 0 auto;
   }
 
+  /* Documents with GFM tables expand cleanly while prose stays capped at editorial measure. */
+  .editor-frame:has(:global(table)) {
+    max-width: min(100%, calc(var(--measure-wide) + var(--gutter-width)));
+  }
+
   .editor-surface {
     margin-left: var(--gutter-width);
     min-height: 100%;
+    min-width: 0;
   }
 
   .editor-root {
     min-height: 100%;
+    min-width: 0;
   }
 
   .anchor-layer {
@@ -551,8 +593,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: var(--accent-soft);
-    color: var(--accent);
+    background: var(--highlight-bg);
+    color: var(--highlight-ink);
     font-family: var(--font-sans);
     font-size: 11px;
     font-weight: 600;
@@ -572,7 +614,7 @@
   }
 
   .anchor-hit:active .anchor-badge {
-    transform: scale(0.94);
+    transform: scale(0.95);
   }
 
   .editor-root :global(.milkdown),
@@ -585,50 +627,76 @@
     line-height: var(--line-height);
     color: var(--ink);
     outline: none;
+    overflow-wrap: break-word;
   }
 
   .editor-root :global(.milkdown .ProseMirror:focus) {
     outline: none;
   }
 
+  /* Keep reading prose capped at ideal editorial measure even inside wide table docs. */
+  .editor-root :global(.milkdown .ProseMirror > p),
+  .editor-root :global(.milkdown .ProseMirror > h1),
+  .editor-root :global(.milkdown .ProseMirror > h2),
+  .editor-root :global(.milkdown .ProseMirror > h3),
+  .editor-root :global(.milkdown .ProseMirror > h4),
+  .editor-root :global(.milkdown .ProseMirror > h5),
+  .editor-root :global(.milkdown .ProseMirror > h6),
+  .editor-root :global(.milkdown .ProseMirror > ul),
+  .editor-root :global(.milkdown .ProseMirror > ol),
+  .editor-root :global(.milkdown .ProseMirror > blockquote),
+  .editor-root :global(.milkdown .ProseMirror > hr) {
+    max-width: var(--measure);
+  }
+
   .editor-root :global(.milkdown h1) {
-    font-size: 30px;
+    font-size: 29px;
     font-weight: 600;
-    line-height: 1.15;
-    letter-spacing: -0.02em;
+    line-height: 1.18;
+    letter-spacing: -0.022em;
     text-wrap: balance;
     margin: 0 0 var(--space-6);
   }
 
   .editor-root :global(.milkdown h2) {
-    font-size: 22px;
+    font-size: 21px;
     font-weight: 600;
-    line-height: 1.25;
+    line-height: 1.26;
     letter-spacing: -0.015em;
     text-wrap: balance;
     margin: var(--space-10) 0 var(--space-3);
   }
 
   .editor-root :global(.milkdown h3) {
-    font-size: 18px;
+    font-size: 17.5px;
     font-weight: 600;
-    line-height: 1.3;
+    line-height: 1.32;
+    letter-spacing: -0.01em;
     text-wrap: balance;
     margin: var(--space-8) 0 var(--space-2);
   }
 
+  .editor-root :global(.milkdown h4) {
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--ink-2);
+    margin: var(--space-6) 0 var(--space-2);
+  }
+
   .editor-root :global(.milkdown p) {
-    margin: 0 0 1em;
+    margin: 0 0 1.05em;
+    text-wrap: pretty;
   }
 
   .editor-root :global(.milkdown ul),
   .editor-root :global(.milkdown ol) {
-    margin: 0 0 1em;
-    padding-left: 1.5em;
+    margin: 0 0 1.05em;
+    padding-inline-start: 1.45em;
   }
 
   .editor-root :global(.milkdown li) {
-    margin: var(--space-1) 0;
+    margin: 0.3em 0;
   }
 
   .editor-root :global(.milkdown li p) {
@@ -639,43 +707,74 @@
     color: var(--ink-3);
   }
 
+  .editor-root :global(.milkdown li[data-item-type='task']) {
+    list-style: none;
+  }
+
+  .editor-root :global(.milkdown input[type='checkbox']) {
+    accent-color: var(--accent);
+    margin-inline-end: 0.45em;
+    vertical-align: -1px;
+  }
+
   .editor-root :global(.milkdown strong) {
     font-weight: 600;
   }
 
+  .editor-root :global(.milkdown del) {
+    color: var(--ink-3);
+    text-decoration: line-through;
+    text-decoration-color: var(--rule-2);
+  }
+
   .editor-root :global(.milkdown code) {
     font-family: var(--font-code);
-    font-size: 0.88em;
-    background: var(--hover);
-    padding: 0.1em 0.3em;
+    font-size: 0.85em;
+    background: var(--code-bg);
+    color: var(--ink);
+    padding: 0.08em 0.32em;
     border-radius: 4px;
+    overflow-wrap: break-word;
   }
 
   .editor-root :global(.milkdown pre) {
-    background: var(--hover);
+    background: var(--code-bg);
+    border: 1px solid var(--rule);
     padding: var(--space-4);
     border-radius: var(--radius);
     overflow-x: auto;
-    margin: 0 0 1em;
+    margin: 0 0 1.25em;
+    font-size: 13.5px;
+    line-height: 1.55;
+    max-width: var(--measure-wide);
   }
 
   .editor-root :global(.milkdown pre code) {
     background: none;
     padding: 0;
+    font-size: inherit;
+    border-radius: 0;
   }
 
   .editor-root :global(.milkdown blockquote) {
-    border-left: 2px solid var(--rule-2);
-    padding-left: var(--space-4);
-    margin: 0 0 1em;
+    border-inline-start: 2px solid var(--rule-2);
+    padding-inline-start: var(--space-4);
+    margin: 0 0 1.15em;
     color: var(--ink-2);
   }
 
   .editor-root :global(.milkdown a) {
     color: var(--accent);
     text-decoration: underline;
-    text-decoration-color: var(--insert-line);
-    text-underline-offset: 2px;
+    text-decoration-color: var(--selected-ring);
+    text-decoration-thickness: 0.09em;
+    text-underline-offset: 0.2em;
+    text-decoration-skip-ink: auto;
+    transition: text-decoration-color var(--transition-fast);
+  }
+
+  .editor-root :global(.milkdown a:hover) {
+    text-decoration-color: var(--accent);
   }
 
   .editor-root :global(.milkdown hr) {
@@ -684,22 +783,85 @@
     margin: var(--space-10) 0;
   }
 
+  /* GFM Tables: calm editorial reference styling with clean wrapping and scroll safety. */
+  .editor-root :global(.milkdown table) {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    border-collapse: collapse;
+    margin: 1.35em 0 1.5em;
+    font-size: 14.5px;
+    line-height: 1.52;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .editor-root :global(.milkdown tbody),
+  .editor-root :global(.milkdown thead) {
+    width: 100%;
+  }
+
+  .editor-root :global(.milkdown tr) {
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .editor-root :global(.milkdown th),
+  .editor-root :global(.milkdown td) {
+    padding: 10px 14px;
+    text-align: start;
+    vertical-align: top;
+    overflow-wrap: break-word;
+    min-width: 110px;
+  }
+
+  .editor-root :global(.milkdown th:first-child),
+  .editor-root :global(.milkdown td:first-child) {
+    padding-inline-start: 2px;
+  }
+
+  .editor-root :global(.milkdown th) {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink-2);
+    border-bottom: 1.5px solid var(--rule-2);
+    white-space: nowrap;
+  }
+
+  .editor-root :global(.milkdown td p),
+  .editor-root :global(.milkdown th p) {
+    margin: 0;
+  }
+
+  .editor-root :global(.milkdown td code) {
+    font-size: 0.84em;
+  }
+
   .editor-root :global(.milkdown ::selection) {
     background: var(--accent-soft);
   }
 
-  /* Revision marks. Insertions stay editable text; deletions are read-only widgets. */
+  /* Redline marks. Quiet green insertions, quiet red deletions, warm amber annotated cue, lilac selection. */
   .editor-root :global(.added) {
     color: var(--insert-ink);
     background: var(--insert-bg);
     box-shadow: inset 0 -1.5px 0 var(--insert-line);
-    border-radius: 2px;
+    border-radius: 3px;
+    padding: 0 0.08em;
     white-space: pre-wrap;
-    transition: background-color var(--transition-fast);
+    transition:
+      background-color var(--transition-fast),
+      box-shadow var(--transition-fast);
+  }
+
+  .editor-root :global(.added.annotated) {
+    background: var(--highlight-bg);
+    box-shadow: inset 0 -1.5px 0 var(--highlight-line);
   }
 
   .editor-root :global(.added.selected) {
     background: var(--selected-bg);
+    box-shadow:
+      inset 0 -1.5px 0 var(--insert-line),
+      0 0 0 1px var(--selected-ring);
   }
 
   .editor-root :global(.struck) {
@@ -708,20 +870,30 @@
     cursor: pointer;
     user-select: none;
     color: var(--delete-ink);
+    background: var(--delete-bg);
     text-decoration: line-through;
     text-decoration-color: var(--delete-line);
     text-decoration-thickness: 1.5px;
     text-decoration-skip-ink: none;
-    border-radius: 2px;
-    padding: 0 0.1em;
-    transition: background-color var(--transition-fast);
+    border-radius: 3px;
+    padding: 0 0.14em;
+    margin-inline-end: 0.1em;
+    transition:
+      background-color var(--transition-fast),
+      box-shadow var(--transition-fast);
   }
 
   .editor-root :global(.struck:hover) {
-    background: var(--hover);
+    box-shadow: inset 0 0 0 1px var(--delete-line);
+  }
+
+  .editor-root :global(.struck.annotated) {
+    background: var(--highlight-bg);
+    box-shadow: inset 0 -1.5px 0 var(--highlight-line);
   }
 
   .editor-root :global(.struck.selected) {
     background: var(--selected-bg);
+    box-shadow: 0 0 0 1px var(--selected-ring);
   }
 </style>

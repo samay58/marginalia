@@ -34,13 +34,28 @@
 
   /** @type {AnnotationEditor | null} */
   let editorRef = $state(null);
+  /** @type {HTMLElement | null} */
+  let panelEl = $state(null);
 
   export function focusComposer() {
     editorRef?.focusEditor?.();
   }
+
+  export function focus() {
+    if (editorRef?.focusEditor) {
+      editorRef.focusEditor();
+      return;
+    }
+    const target = panelEl?.querySelector('button.btn-primary, button.saved-item, button');
+    if (target instanceof HTMLElement) {
+      target.focus();
+      return;
+    }
+    panelEl?.focus();
+  }
 </script>
 
-<aside class="rationale-panel" aria-label="Rationale">
+<aside class="rationale-panel" aria-label="Rationale" tabindex="-1" bind:this={panelEl}>
   <header class="panel-head">
     <h2>Rationale</h2>
     <button type="button" class="btn icon-btn" aria-label="Hide rationale panel" title="Hide (⌘⇧R)" onclick={onClose}>
@@ -149,7 +164,11 @@
     flex-shrink: 0;
     min-height: 0;
     border-left: 1px solid var(--rule);
-    background: var(--canvas);
+    background: var(--sidebar-bg);
+  }
+
+  .rationale-panel:focus {
+    outline: none;
   }
 
   .panel-head {
@@ -288,6 +307,7 @@
 
   .saved-item.selected {
     background: var(--selected-bg);
+    box-shadow: inset 0 0 0 1px var(--selected-ring);
   }
 
   .saved-item:focus-visible {

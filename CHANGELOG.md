@@ -2,6 +2,30 @@
 
 All notable changes to Marginalia.
 
+## [0.3.0] - 2026-12-09
+
+### Added
+
+- **GFM Markdown rendering**: wired `@milkdown/preset-gfm` for tables, strikethrough, and task lists, with dynamic measure (`68ch` prose, `940px` for wide tables) and plain-text diff baseline support for table separator rows.
+- **Quiet editorial redline palette**: distinct WCAG AA light and dark colors for insertions (green), deletions (red strikethrough), replacements (red-to-green pairs), annotated spans (warm amber), and UI selection / primary action (quiet lilac).
+- **Symmetrical sidebar toggles and unified Focus mode**: subtle left (`⌘\`) and right (`⌘⇧R`) toolbar buttons in `TopBar` backed by one panel state; closing both panels switches the segmented control to Focus and reopening either returns to Review.
+- **Full keyboard navigation**: `⌘\`, `⌘⇧F`, `⌘1`/`⌘2`/`⌘3` pane focus, `↑`/`↓`/`j`/`k` + `Enter` inside the left changes rail, and grouped plain-English shortcut descriptions in `HelpSheet`.
+- **Native macOS vibrancy**: enabled `NSVisualEffectView` (`NSVisualEffectMaterial::Sidebar`) on window chrome and sidebars while keeping the central manuscript opaque and high-contrast.
+- **Quick-dismiss auto-snooze and CLI controls**: closing an automatic review within 8 seconds with no changes pauses automatic popups for 45 minutes (`marginalia snooze [minutes]` and `marginalia wake` share the same state; explicit `<!-- REVIEW -->` and manual launches bypass and clear snooze).
+- **Broader smart gating**: automatic matching now includes exact `draft.md` alongside `*-draft.md` (>=400 prose words), and automatically suppresses hook launches in headless, SSH, CI, subagent, or `MARGINALIA_DISABLE=1` environments.
+
+### Changed
+
+- Removed the left-sidebar accent ribbon (`.near-cursor::before`) in favor of a soft lilac selected surface and 1px inset ring.
+- Removed redundant CSS `backdrop-filter` from docked chrome surfaces so Metal-backed vibrancy composites once; kept CSS blur only on floating overlays.
+- Memoized `buildTextMap(doc)` with a `WeakMap` keyed by immutable ProseMirror docs, throttled `updateLineNumber` via `requestAnimationFrame` with anchor/line guards, derived `trivialChangeCount` from `trivialChanges`, and replaced linear target scans in `railGroups` with an O(1) `Map`.
+- Updated `scripts/install.sh` to remove its temporary `.bak` bundle after a verified app swap.
+- Rewrote `README.md`, `docs/hooks.md`, and `docs/README.md` in plain English with a redline loop diagram and tool differentiation table.
+
+### Removed
+
+- Legacy `scripts/smoke-hook.sh` (superseded by `marginalia smoke-test`).
+
 ## [0.2.1] - 2026-12-09
 
 ### Fixed

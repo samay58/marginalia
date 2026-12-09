@@ -39,6 +39,12 @@ export function markdownToPlainText(markdown) {
       continue;
     }
 
+    // Skip GFM table separator rows (e.g. | --- | :---: |) so crash-recovery
+    // baselines stay aligned with Milkdown's rendered table text.
+    if (!inCodeFence && /^\s*\|?[\s:-]+(?:\|[\s:-]+)+\|?\s*$/.test(line) && line.includes('-')) {
+      continue;
+    }
+
     const plain = inCodeFence
       ? line.replace(/\u00a0/g, ' ').replace(/\s+$/g, '')
       : markdownLineToPlainText(line);

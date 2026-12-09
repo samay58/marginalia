@@ -1,6 +1,19 @@
 <script>
-  /** @type {{ title: string, folder?: string, mode: 'review' | 'focus', finishing?: boolean, onModeChange: (mode: 'review' | 'focus') => void, onHelp: () => void, onDone: () => void }} */
-  let { title, folder = '', mode, finishing = false, onModeChange, onHelp, onDone } = $props();
+  /** @type {{ title: string, folder?: string, mode: 'review' | 'focus', railOpen?: boolean, rationaleOpen?: boolean, compact?: boolean, finishing?: boolean, onModeChange: (mode: 'review' | 'focus') => void, onToggleRail: () => void, onToggleRationale: () => void, onHelp: () => void, onDone: () => void }} */
+  let {
+    title,
+    folder = '',
+    mode,
+    railOpen = true,
+    rationaleOpen = true,
+    compact = false,
+    finishing = false,
+    onModeChange,
+    onToggleRail,
+    onToggleRationale,
+    onHelp,
+    onDone,
+  } = $props();
 
   const modes = /** @type {const} */ ([
     { id: 'review', label: 'Review' },
@@ -24,9 +37,25 @@
 </script>
 
 <header class="topbar" data-tauri-drag-region>
-  <div class="title" data-tauri-drag-region>
-    <span class="name" data-tauri-drag-region>{title}</span>
-    {#if folder}<span class="folder" data-tauri-drag-region>{folder}</span>{/if}
+  <div class="left" data-tauri-drag-region>
+    <button
+      type="button"
+      class="btn icon-btn pane-btn"
+      class:active={railOpen}
+      aria-label="Toggle changes sidebar"
+      aria-pressed={railOpen}
+      title="Changes sidebar (⌘\)"
+      onclick={onToggleRail}
+    >
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" stroke="currentColor" stroke-width="1.4" />
+        <path d="M5.75 2.75v10.5" stroke="currentColor" stroke-width="1.4" />
+      </svg>
+    </button>
+    <div class="title" data-tauri-drag-region>
+      <span class="name" data-tauri-drag-region>{title}</span>
+      {#if folder}<span class="folder" data-tauri-drag-region>{folder}</span>{/if}
+    </div>
   </div>
 
   <div class="segmented" role="radiogroup" aria-label="View" tabindex="-1" onkeydown={handleSegmentKeydown}>
@@ -45,6 +74,22 @@
   </div>
 
   <div class="actions">
+    {#if !compact}
+      <button
+        type="button"
+        class="btn icon-btn pane-btn"
+        class:active={rationaleOpen}
+        aria-label="Toggle notes panel"
+        aria-pressed={rationaleOpen}
+        title="Notes panel (⌘⇧R)"
+        onclick={onToggleRationale}
+      >
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" stroke="currentColor" stroke-width="1.4" />
+          <path d="M10.25 2.75v10.5" stroke="currentColor" stroke-width="1.4" />
+        </svg>
+      </button>
+    {/if}
     <button type="button" class="btn icon-btn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts" onclick={onHelp}>?</button>
     <button type="button" class="btn btn-primary" disabled={finishing} onclick={onDone}>
       {finishing ? 'Finishing…' : 'Done'}
@@ -62,8 +107,30 @@
     height: var(--topbar-h);
     padding: 0 var(--space-3) 0 var(--topbar-inset);
     border-bottom: 1px solid var(--rule);
-    background: var(--canvas);
+    background: var(--chrome-bg);
+    box-shadow: inset 0 1px 0 var(--glass-specular);
     flex-shrink: 0;
+  }
+
+  .left {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+
+  .pane-btn {
+    color: var(--ink-3);
+    flex-shrink: 0;
+  }
+
+  .pane-btn.active {
+    color: var(--ink);
+    background: var(--hover);
+  }
+
+  .pane-btn.active:hover {
+    background: var(--press);
   }
 
   .title {

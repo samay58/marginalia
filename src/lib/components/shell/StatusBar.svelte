@@ -49,7 +49,7 @@
     height: var(--bottombar-h);
     padding: 0 var(--space-2) 0 var(--space-5);
     border-top: 1px solid var(--rule);
-    background: var(--canvas);
+    background: var(--chrome-bg);
     flex-shrink: 0;
   }
 

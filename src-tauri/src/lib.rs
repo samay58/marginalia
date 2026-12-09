@@ -76,6 +76,11 @@ fn get_cli_options(app: tauri::AppHandle) -> CliOptions {
     app.state::<CliState>().options.clone()
 }
 
+#[tauri::command]
+fn is_glass_enabled(app: tauri::AppHandle) -> bool {
+    app.state::<GlassState>().enabled
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -87,6 +92,7 @@ pub fn run() {
             save_bundle,
             get_home_dir,
             get_cli_options,
+            is_glass_enabled,
             close_window,
         ])
         .setup(|app| {
@@ -94,6 +100,27 @@ pub fn run() {
             let args: Vec<String> = std::env::args().collect();
             let options = parse_cli_options(&args);
             app.manage(CliState { options });
+
+            let mut glass_enabled = false;
+            #[cfg(target_os = "macos")]
+            {
+                use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial, NSVisualEffectState};
+                if let Some(window) = app.get_webview_window("main") {
+                    if apply_vibrancy(
+                        &window,
+                        NSVisualEffectMaterial::Sidebar,
+                        Some(NSVisualEffectState::FollowsWindowActiveState),
+                        Some(12.0),
+                    )
+                    .is_ok()
+                    {
+                        glass_enabled = true;
+                    }
+                }
+            }
+            app.manage(GlassState {
+                enabled: glass_enabled,
+            });
 
             #[cfg(debug_assertions)]
             {
@@ -255,4 +282,8 @@ fn dev_server_running_with_retry() -> bool {
 // State struct to hold CLI arguments
 struct CliState {
     options: CliOptions,
+}
+
+struct GlassState {
+    enabled: bool,
 }

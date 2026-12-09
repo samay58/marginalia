@@ -143,9 +143,13 @@
     position: fixed;
     width: 320px;
     padding: var(--space-4);
-    border-radius: 12px;
-    background: var(--surface);
-    box-shadow: var(--shadow-pop);
+    border-radius: var(--radius-lg);
+    background: var(--sheet-bg);
+    -webkit-backdrop-filter: blur(26px) saturate(1.5);
+    backdrop-filter: blur(26px) saturate(1.5);
+    box-shadow:
+      inset 0 1px 0 var(--glass-specular),
+      var(--shadow-pop);
     z-index: calc(var(--z-popover) + 1);
     animation: pop-in var(--dur-fast) var(--ease);
   }

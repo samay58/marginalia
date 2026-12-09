@@ -225,15 +225,13 @@ export const substantiveChanges = derived(visibleChanges, ($changes) => {
   return $changes.filter((change) => !isTrivialChange(change));
 });
 
-/** Count of trivial changes filtered from the rail */
-export const trivialChangeCount = derived(visibleChanges, ($changes) => {
-  return $changes.filter((change) => isTrivialChange(change)).length;
-});
-
 /** The trivial changes themselves (for expand view) */
 export const trivialChanges = derived(visibleChanges, ($changes) => {
   return $changes.filter((change) => isTrivialChange(change));
 });
+
+/** Count of trivial changes filtered from the rail */
+export const trivialChangeCount = derived(trivialChanges, ($trivial) => $trivial.length);
 
 /** Grouped changes for display (already computed inside diffResult) */
 export const changeGroups = derived(diffResult, ($diff) => $diff?.groups || []);

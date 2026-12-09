@@ -1,45 +1,68 @@
-/* Quiet monochrome tokens. Hierarchy comes from the alpha ladder, not colour.
-   The single accent is a verb: the primary action, live insertions, focus. */
+/* Editorial redline tokens.
+   Redline semantics: quiet green = insertion, quiet red = deletion,
+   quiet warm amber = annotated/highlighted, quiet lilac = selection & primary action.
+   Chrome surfaces adapt to native macOS Liquid Glass when html.tauri-glass is active. */
 
 :root {
   color-scheme: light dark;
 
-  --canvas: #ffffff;
+  --canvas: #f7f7f8;
+  --manuscript-bg: #ffffff;
   --surface: #ffffff;
   --surface-raised: #ffffff;
-  --ink: #000000;
-  --ink-2: rgb(0 0 0 / 64%);
-  --ink-3: rgb(0 0 0 / 54%);
-  --rule: rgb(0 0 0 / 10%);
-  --rule-2: rgb(0 0 0 / 18%);
-  --hover: rgb(0 0 0 / 5%);
-  --press: rgb(0 0 0 / 9%);
-  --scrim: rgb(0 0 0 / 24%);
+  --chrome-bg: #f5f5f7;
+  --sidebar-bg: #f5f5f7;
+  --sheet-bg: rgb(255 255 255 / 92%);
+  --glass-specular: rgb(255 255 255 / 65%);
 
+  --ink: #141416;
+  --ink-2: rgb(20 20 22 / 66%);
+  --ink-3: rgb(20 20 22 / 50%);
+  --rule: rgb(0 0 0 / 8%);
+  --rule-2: rgb(0 0 0 / 15%);
+  --hover: rgb(0 0 0 / 4.5%);
+  --press: rgb(0 0 0 / 8.5%);
+  --code-bg: rgb(0 0 0 / 4%);
+  --scrim: rgb(0 0 0 / 22%);
+  --focus-ring: rgb(20 20 22 / 38%);
+
+  /* Quiet lilac: strictly UI selection and primary action. */
   --accent: #6e5c9e;
   --accent-hover: #5e4d8b;
   --accent-press: #504078;
   --accent-soft: rgb(110 92 158 / 12%);
   --on-accent: #ffffff;
-  --danger: #b3261e;
-  --danger-soft: rgb(179 38 30 / 8%);
+  --selected-bg: rgb(110 92 158 / 12%);
+  --selected-ring: rgb(110 92 158 / 28%);
 
-  --insert-ink: var(--accent);
-  --insert-bg: rgb(110 92 158 / 8%);
-  --insert-line: rgb(110 92 158 / 55%);
-  --delete-ink: var(--ink-3);
-  --delete-line: rgb(0 0 0 / 42%);
-  --selected-bg: rgb(110 92 158 / 14%);
+  --danger: #a62b2b;
+  --danger-soft: rgb(166 43 43 / 8%);
 
-  --shadow-pop: 0 0 0 1px var(--rule), 0 12px 32px rgb(0 0 0 / 12%);
+  /* Quiet editorial redline palette (WCAG AA verified). */
+  --insert-ink: #1a663e;
+  --insert-bg: rgb(26 102 62 / 9%);
+  --insert-line: rgb(26 102 62 / 46%);
 
-  --font-sans: 'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif;
+  --delete-ink: #a62b2b;
+  --delete-bg: rgb(166 43 43 / 8%);
+  --delete-line: rgb(166 43 43 / 54%);
+
+  --highlight-ink: #8a5a0a;
+  --highlight-bg: rgb(184 128 24 / 13%);
+  --highlight-line: rgb(184 128 24 / 52%);
+
+  --shadow-pop:
+    0 0 0 1px var(--rule),
+    0 4px 12px rgb(0 0 0 / 6%),
+    0 14px 36px rgb(0 0 0 / 11%);
+
+  --font-sans: 'IBM Plex Sans', ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --font-code: ui-monospace, 'SF Mono', Menlo, monospace;
 
   --text-xs: 12px;
   --text-sm: 13px;
   --text-md: 15px;
-  --text-manuscript: 17px;
+  --text-manuscript: 16.5px;
 
   --space-1: 4px;
   --space-2: 8px;
@@ -53,6 +76,7 @@
 
   --radius: 8px;
   --radius-sm: 6px;
+  --radius-lg: 12px;
 
   --ease: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
@@ -65,43 +89,79 @@
   --z-modal: 40;
 
   /* Layout. The top bar clears the native traffic lights (see tauri.conf.json). */
-  --topbar-h: 52px;
+  --topbar-h: 50px;
   --topbar-inset: 84px;
-  --bottombar-h: 40px;
-  --rail-w: 248px;
+  --bottombar-h: 38px;
+  --rail-w: 252px;
   --rationale-w: 316px;
   --measure: 68ch;
+  --measure-wide: 940px;
   --gutter-width: 2.5rem;
-  --line-height: 1.65;
+  --line-height: 1.66;
+}
+
+:root.tauri-glass {
+  --canvas: transparent;
+  --chrome-bg: rgb(250 250 252 / 54%);
+  --sidebar-bg: rgb(246 246 249 / 48%);
+  --sheet-bg: rgb(255 255 255 / 78%);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --canvas: #141414;
-    --surface: #1c1c1c;
-    --surface-raised: #262626;
-    --ink: #ffffff;
-    --ink-2: rgb(255 255 255 / 68%);
-    --ink-3: rgb(255 255 255 / 48%);
-    --rule: rgb(255 255 255 / 10%);
-    --rule-2: rgb(255 255 255 / 18%);
+    --canvas: #141416;
+    --manuscript-bg: #17171a;
+    --surface: #1e1e22;
+    --surface-raised: #28282e;
+    --chrome-bg: #18181b;
+    --sidebar-bg: #161619;
+    --sheet-bg: rgb(30 30 34 / 92%);
+    --glass-specular: rgb(255 255 255 / 9%);
+
+    --ink: #f3f3f5;
+    --ink-2: rgb(243 243 245 / 68%);
+    --ink-3: rgb(243 243 245 / 48%);
+    --rule: #28282e;
+    --rule-2: #36363f;
     --hover: rgb(255 255 255 / 6%);
     --press: rgb(255 255 255 / 11%);
-    --scrim: rgb(0 0 0 / 48%);
+    --code-bg: rgb(255 255 255 / 6.5%);
+    --scrim: rgb(0 0 0 / 50%);
+    --focus-ring: rgb(243 243 245 / 45%);
 
     --accent: #a898d6;
     --accent-hover: #b8aae0;
     --accent-press: #9886cc;
     --accent-soft: rgb(168 152 214 / 16%);
-    --on-accent: #141414;
-    --danger: #f2877f;
-    --danger-soft: rgb(242 135 127 / 12%);
+    --on-accent: #141416;
+    --selected-bg: rgb(168 152 214 / 16%);
+    --selected-ring: rgb(168 152 214 / 32%);
 
-    --insert-bg: rgb(168 152 214 / 10%);
-    --insert-line: rgb(168 152 214 / 60%);
-    --delete-line: rgb(255 255 255 / 42%);
-    --selected-bg: rgb(168 152 214 / 18%);
+    --danger: #f08e8e;
+    --danger-soft: rgb(240 142 142 / 12%);
 
-    --shadow-pop: 0 0 0 1px var(--rule-2), 0 12px 32px rgb(0 0 0 / 40%);
+    --insert-ink: #72d49e;
+    --insert-bg: rgb(114 212 158 / 12%);
+    --insert-line: rgb(114 212 158 / 48%);
+
+    --delete-ink: #f08e8e;
+    --delete-bg: rgb(240 142 142 / 12%);
+    --delete-line: rgb(240 142 142 / 54%);
+
+    --highlight-ink: #e8b85c;
+    --highlight-bg: rgb(232 184 92 / 14%);
+    --highlight-line: rgb(232 184 92 / 50%);
+
+    --shadow-pop:
+      0 0 0 1px var(--rule-2),
+      0 6px 16px rgb(0 0 0 / 28%),
+      0 18px 40px rgb(0 0 0 / 42%);
+  }
+
+  :root.tauri-glass {
+    --canvas: transparent;
+    --chrome-bg: rgb(24 24 28 / 58%);
+    --sidebar-bg: rgb(20 20 24 / 52%);
+    --sheet-bg: rgb(30 30 34 / 80%);
   }
 }

@@ -5,7 +5,7 @@
    * @typedef {import('../utils/diff.js').Change} Change
    */
 
-  /** @type {{ changes?: Change[], groups?: any[], trivialChanges?: Change[], trivialCount?: number, annotationChangeIds?: Set<string>, annotationTargetIds?: Set<string>, annotationCount?: number, selectedChangeId?: string | null, selectedTargetId?: string | null, currentLine?: number | null, onSelectChange?: (change: Change, x: number, y: number) => void, onSelectGroup?: (group: any, x: number, y: number) => void }} */
+  /** @type {{ changes?: Change[], groups?: any[], trivialChanges?: Change[], trivialCount?: number, annotationChangeIds?: Set<string>, annotationTargetIds?: Set<string>, annotationCount?: number, selectedChangeId?: string | null, selectedTargetId?: string | null, onSelectChange?: (change: Change, x: number, y: number) => void, onSelectGroup?: (group: any, x: number, y: number) => void, onJumpToEditor?: () => void }} */
   let {
     changes = [],
     groups = [],
@@ -16,12 +16,14 @@
     annotationCount = 0,
     selectedChangeId = null,
     selectedTargetId = null,
-    currentLine = /** @type {number | null} */ (1),
     onSelectChange = () => {},
     onSelectGroup = () => {},
+    onJumpToEditor = () => {},
   } = $props();
 
   let trivialExpanded = $state(false);
+  /** @type {HTMLElement | null} */
+  let railEl = $state(null);
 
   const sortedChanges = $derived.by(() =>
     [...changes].sort((left, right) => left.editedOffset - right.editedOffset)
@@ -71,16 +73,30 @@
   }
 
   /** @param {any} group */
-  function groupIcon(group) {
-    if (group.kind === 'replacement' || group.kind === 'adjacent_rewrite' || group.kind === 'block_rewrite') return '~';
-    return typeIcon(group.changes?.[0] || {});
+  function groupKind(group) {
+    if (group.kind === 'replacement' || group.kind === 'adjacent_rewrite' || group.kind === 'block_rewrite') {
+      return 'replacement';
+    }
+    return group.changes?.[0]?.type === 'deletion' ? 'deletion' : 'insertion';
   }
 
   /** @param {any} group */
-  function groupText(group) {
-    const after = group.descriptor?.afterExcerpt || '';
-    const before = group.descriptor?.beforeExcerpt || '';
-    return after || before || group.changes?.map((/** @type {any} */ change) => change.text).join(' ') || '';
+  function groupIcon(group) {
+    const kind = groupKind(group);
+    if (kind === 'replacement') return '~';
+    if (kind === 'deletion') return '−';
+    return '+';
+  }
+
+  /** @param {any} group */
+  function groupPreview(group) {
+    const before = (group.descriptor?.beforeExcerpt || '').trim();
+    const after = (group.descriptor?.afterExcerpt || '').trim();
+    if (before && after) {
+      return { pair: true, before: summarizeText(before, 26), after: summarizeText(after, 28) };
+    }
+    const text = after || before || group.changes?.map((/** @type {any} */ change) => change.text).join(' ') || '';
+    return { pair: false, text: summarizeText(text, 60) };
   }
 
   /** @param {any} group */
@@ -89,15 +105,8 @@
     return (group.changeIds || []).some((/** @type {string} */ id) => annotationChangeIds.has(id));
   }
 
-  /** @param {any} group */
-  function isGroupNearCursor(group) {
-    const line = typeof currentLine === 'number' ? currentLine : 1;
-    const groupLine = group.descriptor?.lineStart ?? group.changes?.[0]?.location?.line ?? 1;
-    return Math.abs(groupLine - line) <= 1;
-  }
-
   /**
-   * @param {MouseEvent} event
+   * @param {MouseEvent | KeyboardEvent} event
    * @param {Change} change
    */
   function handleSelect(event, change) {
@@ -108,7 +117,7 @@
   }
 
   /**
-   * @param {MouseEvent} event
+   * @param {MouseEvent | KeyboardEvent} event
    * @param {any} group
    */
   function handleGroupSelect(event, group) {
@@ -120,18 +129,89 @@
     const change = group.changes?.[0] || null;
     if (change) onSelectChange(change, rect.right + 8, rect.top);
   }
+
+  /** @param {KeyboardEvent} event */
+  function handleListKeydown(event) {
+    if (!railEl) return;
+    const items = [...railEl.querySelectorAll('button.change-item')].filter(
+      (el) => el instanceof HTMLButtonElement
+    );
+    if (items.length === 0) return;
+
+    const current = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
+    const currentIndex = current ? items.indexOf(current) : -1;
+
+    if (event.key === 'ArrowDown' || event.key === 'j') {
+      event.preventDefault();
+      const nextIndex = currentIndex < 0 ? 0 : (currentIndex + 1) % items.length;
+      const nextEl = items[nextIndex];
+      nextEl.focus();
+      nextEl.scrollIntoView({ block: 'nearest' });
+      selectItemElement(nextEl);
+    } else if (event.key === 'ArrowUp' || event.key === 'k') {
+      event.preventDefault();
+      const prevIndex = currentIndex <= 0 ? items.length - 1 : currentIndex - 1;
+      const prevEl = items[prevIndex];
+      prevEl.focus();
+      prevEl.scrollIntoView({ block: 'nearest' });
+      selectItemElement(prevEl);
+    } else if (event.key === 'Enter' && current && currentIndex >= 0) {
+      event.preventDefault();
+      selectItemElement(current);
+      onJumpToEditor();
+    }
+  }
+
+  /** @param {HTMLButtonElement} el */
+  function selectItemElement(el) {
+    const groupId = el.dataset.groupId;
+    const trivialId = el.dataset.trivialId;
+    const rect = el.getBoundingClientRect();
+    if (groupId) {
+      const group = sortedGroups.find((item) => item.id === groupId);
+      if (group) {
+        onSelectGroup(group, rect.right + 8, rect.top);
+        if (!groups?.length && group.changes?.[0]) {
+          onSelectChange(group.changes[0], rect.right + 8, rect.top);
+        }
+      }
+      return;
+    }
+    if (trivialId) {
+      const change = sortedTrivial.find((item) => item.id === trivialId);
+      if (change) onSelectChange(change, rect.right + 8, rect.top);
+    }
+  }
+
+  export function focus() {
+    if (!railEl) return;
+    const selectedBtn = railEl.querySelector('button.change-item.selected');
+    if (selectedBtn instanceof HTMLElement) {
+      selectedBtn.focus();
+      selectedBtn.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    const firstBtn = railEl.querySelector('button.change-item');
+    if (firstBtn instanceof HTMLElement) {
+      firstBtn.focus();
+      return;
+    }
+    railEl.focus();
+  }
 </script>
 
-<aside class="rail" aria-label="Changes">
+<aside class="rail" aria-label="Changes" tabindex="-1" bind:this={railEl}>
   <header class="rail-head">
     <h2>Changes</h2>
     {#if sortedGroups.length > 0 || annotationCount > 0}
       <span class="tally">
         {#if sortedGroups.length > 0}
           <span class="plus">+{insertionCount}</span>
-          <span>−{deletionCount}</span>
+          <span class="minus">−{deletionCount}</span>
         {/if}
-        {#if annotationCount > 0}<span>{sortedGroups.length > 0 ? '· ' : ''}{annotationCount} noted</span>{/if}
+        {#if annotationCount > 0}
+          <span class="noted-count">{sortedGroups.length > 0 ? '· ' : ''}{annotationCount} noted</span>
+        {/if}
       </span>
     {/if}
   </header>
@@ -140,27 +220,39 @@
     {#if sortedGroups.length === 0 && trivialCount === 0}
       <p class="empty">No edits yet. Change the draft and each edit appears here.</p>
     {:else}
-      <ol class="change-list">
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <ol class="change-list" onkeydown={handleListKeydown}>
         {#each sortedGroups as group (group.id)}
+          {@const kind = groupKind(group)}
           {@const icon = groupIcon(group)}
+          {@const preview = groupPreview(group)}
           {@const annotated = isGroupAnnotated(group)}
-          {@const nearCursor = isGroupNearCursor(group)}
           {@const selected = (selectedTargetId && group.targetId === selectedTargetId) || group.changeIds?.includes(selectedChangeId)}
           <li>
             <button
               type="button"
               class="change-item"
               class:selected
-              class:near-cursor={nearCursor && !selected}
               aria-pressed={selected}
+              data-group-id={group.id}
               onclick={(event) => handleGroupSelect(event, group)}
             >
               <span
                 class="type-icon"
-                class:insertion={icon === '+'}
+                class:insertion={kind === 'insertion'}
+                class:deletion={kind === 'deletion'}
+                class:replacement={kind === 'replacement'}
                 aria-hidden="true"
               >{icon}</span>
-              <span class="change-text">{summarizeText(groupText(group), 60)}</span>
+              {#if preview.pair}
+                <span class="change-text pair">
+                  <span class="pair-before">{preview.before}</span>
+                  <span class="pair-arrow" aria-hidden="true">→</span>
+                  <span class="pair-after">{preview.after}</span>
+                </span>
+              {:else}
+                <span class="change-text" class:deleted-text={kind === 'deletion'}>{preview.text}</span>
+              {/if}
               {#if annotated}<span class="noted">Noted</span>{/if}
             </button>
           </li>
@@ -187,10 +279,16 @@
                   class="change-item trivial"
                   class:selected
                   aria-pressed={selected}
+                  data-trivial-id={change.id}
                   onclick={(event) => handleSelect(event, change)}
                 >
-                  <span class="type-icon" class:insertion={change.type === 'insertion'} aria-hidden="true">{typeIcon(change)}</span>
-                  <span class="change-text">{summarizeText(change.text, 60)}</span>
+                  <span
+                    class="type-icon"
+                    class:insertion={change.type === 'insertion'}
+                    class:deletion={change.type === 'deletion'}
+                    aria-hidden="true"
+                  >{typeIcon(change)}</span>
+                  <span class="change-text" class:deleted-text={change.type === 'deletion'}>{summarizeText(change.text, 60)}</span>
                   {#if annotationChangeIds.has(change.id)}<span class="noted">Noted</span>{/if}
                 </button>
               </li>
@@ -210,7 +308,11 @@
     flex-shrink: 0;
     min-height: 0;
     border-right: 1px solid var(--rule);
-    background: var(--canvas);
+    background: var(--sidebar-bg);
+  }
+
+  .rail:focus {
+    outline: none;
   }
 
   .rail-head {
@@ -238,7 +340,7 @@
 
   .tally {
     display: flex;
-    gap: var(--space-1);
+    gap: 6px;
     font-size: var(--text-xs);
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
@@ -249,10 +351,19 @@
     color: var(--insert-ink);
   }
 
+  .tally .minus {
+    color: var(--delete-ink);
+  }
+
+  .tally .noted-count {
+    color: var(--highlight-ink);
+  }
+
   .empty {
     padding: var(--space-2) var(--space-2) 0;
     font-size: var(--text-sm);
     color: var(--ink-3);
+    text-wrap: pretty;
   }
 
   .change-list {
@@ -278,31 +389,23 @@
     cursor: pointer;
     transition:
       background-color var(--transition-fast),
-      transform 140ms var(--ease);
+      box-shadow var(--transition-fast);
   }
 
   .change-item:hover {
     background: var(--hover);
   }
 
-  .change-item.near-cursor::before {
-    content: '';
-    position: absolute;
-    left: 0;
-    top: 7px;
-    bottom: 7px;
-    width: 2px;
-    border-radius: 1px;
-    background: var(--rule-2);
-    pointer-events: none;
-  }
-
   .change-item:active {
     background: var(--press);
-    transform: scale(0.985);
   }
 
   .change-item.selected {
+    background: var(--selected-bg);
+    box-shadow: inset 0 0 0 1px var(--selected-ring);
+  }
+
+  .change-item.selected:hover {
     background: var(--selected-bg);
   }
 
@@ -313,14 +416,22 @@
 
   .type-icon {
     flex-shrink: 0;
-    width: 10px;
+    width: 11px;
     font-size: var(--text-sm);
-    font-weight: 500;
+    font-weight: 600;
     text-align: center;
     color: var(--ink-3);
   }
 
   .type-icon.insertion {
+    color: var(--insert-ink);
+  }
+
+  .type-icon.deletion {
+    color: var(--delete-ink);
+  }
+
+  .type-icon.replacement {
     color: var(--insert-ink);
   }
 
@@ -334,14 +445,49 @@
     white-space: nowrap;
   }
 
+  .change-text.deleted-text {
+    color: var(--ink-2);
+    text-decoration: line-through;
+    text-decoration-color: var(--delete-line);
+  }
+
+  .change-text.pair {
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+  }
+
+  .pair-before {
+    color: var(--delete-ink);
+    text-decoration: line-through;
+    text-decoration-color: var(--delete-line);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex-shrink: 1;
+  }
+
+  .pair-arrow {
+    color: var(--ink-3);
+    flex-shrink: 0;
+    font-size: 11px;
+  }
+
+  .pair-after {
+    color: var(--insert-ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex-shrink: 1;
+  }
+
   .change-item.trivial .change-text {
     color: var(--ink-2);
   }
 
   .noted {
     flex-shrink: 0;
-    font-size: var(--text-xs);
-    color: var(--ink-3);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--highlight-ink);
   }
 
   .trivial-row {

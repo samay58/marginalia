@@ -44,6 +44,13 @@ function testMarkdownProjection() {
       'Ship the draft',
     ].join('\n')
   );
+
+  const tableMarkdown = `| When | Use |\n| --- | --- |\n| Draft | Marginalia |\n`;
+  assert.equal(
+    markdownToPlainText(tableMarkdown),
+    ['When Use', 'Draft Marginalia'].join('\n'),
+    'GFM table separator rows must be excluded from plain-text baseline'
+  );
 }
 
 function testFreshLoadSeedsCleanBaseline() {

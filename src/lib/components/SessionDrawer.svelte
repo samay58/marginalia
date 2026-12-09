@@ -53,7 +53,7 @@
     min-height: 0;
     padding: var(--space-3) var(--space-5) var(--space-4);
     border-top: 1px solid var(--rule);
-    background: var(--canvas);
+    background: var(--chrome-bg);
     flex-shrink: 0;
   }
 

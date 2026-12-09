@@ -5,7 +5,7 @@
     {
       num: '01',
       title: 'Draft lands',
-      body: 'An agent writes a long-form *-draft.md or adds <!-- REVIEW -->.',
+      body: 'An agent writes a long-form draft.md / *-draft.md or adds <!-- REVIEW -->.',
     },
     {
       num: '02',
@@ -147,7 +147,10 @@ Start from final.md, which is the user's version of the draft.
   <header class="site-nav">
     <div class="site-shell">
       <div class="site-nav-inner">
-        <a class="brand" href="/">Marginalia</a>
+        <a class="brand" href="/">
+          <img class="brand-mark" src="/logo.png" alt="" width="22" height="22" />
+          <span>Marginalia</span>
+        </a>
         <nav class="nav-links" aria-label="Primary">
           <a href="#loop">Workflow</a>
           <a href="#bundle">Bundle</a>
@@ -213,7 +216,7 @@ Start from final.md, which is the user's version of the draft.
           <div class="panel">
             <h3>When the hook triggers</h3>
             <ul class="rules-list">
-              <li><strong>Long-form drafts:</strong> a <code>Write</code> to <code>*-draft.md</code> with 400+ words of prose (frontmatter, code blocks, and comments excluded).</li>
+              <li><strong>Long-form drafts:</strong> a <code>Write</code> to <code>draft.md</code> or <code>*-draft.md</code> with 400+ words of prose (frontmatter, code blocks, and comments excluded).</li>
               <li><strong>Explicit opt-in:</strong> any markdown file containing <code>&lt;!-- REVIEW --&gt;</code>, or an <code>Edit</code> that newly inserts it.</li>
               <li><strong>Single-window queue:</strong> concurrent drafts wait in order instead of spawning overlapping windows.</li>
             </ul>
@@ -222,9 +225,9 @@ Start from final.md, which is the user's version of the draft.
           <div class="panel">
             <h3>When it stays out of the way</h3>
             <ul class="rules-list">
+              <li><strong>Quick-dismiss auto-snooze:</strong> press <code>Esc</code> within 8 seconds without editing to pause automatic popups for 45 minutes (or run <code>marginalia snooze</code> / <code>wake</code>).</li>
               <li><strong>Applying feedback:</strong> routine <code>Edit</code> calls never respawn Marginalia, and a 30-minute per-file cooldown prevents loops.</li>
-              <li><strong>Opt-out marker:</strong> files containing <code>&lt;!-- NO-REVIEW --&gt;</code> are always skipped.</li>
-              <li><strong>Scratch paths:</strong> automatic <code>*-draft.md</code> matching ignores <code>/tmp</code>, <code>scratchpad</code>, <code>_archive</code>, and hidden dirs.</li>
+              <li><strong>Opt-out &amp; headless:</strong> skips <code>&lt;!-- NO-REVIEW --&gt;</code>, scratch/tmp/archive paths, SSH, CI, and subagents automatically.</li>
             </ul>
           </div>
         </div>

@@ -70,6 +70,15 @@
   letter-spacing: -0.015em;
 }
 
+:root[data-marginalia-mode='site'] .brand-mark {
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  box-shadow: 0 0 0 1px var(--rule);
+  flex-shrink: 0;
+}
+
 :root[data-marginalia-mode='site'] .nav-links {
   display: flex;
   align-items: center;

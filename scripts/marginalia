@@ -5,6 +5,8 @@ APP_NAME="Marginalia"
 APP_PATH="${MARGINALIA_APP_PATH:-}"
 HOOK_DIR="${MARGINALIA_HOOK_DIR:-${HOME}/.marginalia/hooks}"
 HOOK_PATH="${HOOK_DIR}/post-write.sh"
+STATE_DIR="${MARGINALIA_STATE_DIR:-${XDG_STATE_HOME:-${HOME}/.local/state}/marginalia}"
+SNOOZE_FILE="${STATE_DIR}/snooze-until"
 HOOK_MATCHER="${MARGINALIA_HOOK_MATCHER:-Write|Edit}"
 HOOK_MODE="${MARGINALIA_HOOK_MODE:-sync}"
 REPO="${MARGINALIA_REPO:-samay58/marginalia}"
@@ -17,11 +19,15 @@ Marginalia CLI
 
 Usage:
   marginalia open <file> [--bundle-dir DIR] [--out PATH] [--principles PATH]
+  marginalia snooze [minutes]
+  marginalia wake
   marginalia init [--project|--global|--settings PATH] [--sync|--async]
   marginalia doctor
   marginalia smoke-test
 
 Notes:
+  - "snooze" pauses automatic draft popups (default 45m); explicit <!-- REVIEW --> and manual opens still work.
+  - "wake" resumes automatic draft popups immediately.
   - "init" installs the Claude Code hook and writes a PostToolUse entry.
   - Use "--async" to configure non-blocking hook execution in Claude.
     Marginalia reviews are queued and delivered when done.
@@ -224,6 +230,9 @@ normalize_open_args() {
 }
 
 run_app() {
+  # Any manual launch clears an active auto-snooze.
+  rm -f "${SNOOZE_FILE}" 2>/dev/null || true
+
   local resolved_args=()
   while IFS= read -r -d '' item; do
     resolved_args+=("${item}")
@@ -246,6 +255,42 @@ run_app() {
   fi
   log "Marginalia app not found. Install it to /Applications or ~/Applications, or set MARGINALIA_APP_PATH."
   exit 1
+}
+
+snooze_reviews() {
+  require_cmd python3
+  local minutes="${1:-${MARGINALIA_SNOOZE_MINUTES:-45}}"
+  python3 - "${SNOOZE_FILE}" "${minutes}" <<'PY'
+import sys, time
+from datetime import datetime
+from pathlib import Path
+
+snooze_file = Path(sys.argv[1])
+raw_minutes = sys.argv[2]
+try:
+    minutes = float(raw_minutes)
+    if minutes <= 0:
+        raise ValueError
+except ValueError:
+    sys.stderr.write(f"Invalid snooze minutes: {raw_minutes} (expected a positive number)\n")
+    raise SystemExit(1)
+
+until_ts = int(time.time() + minutes * 60)
+snooze_file.parent.mkdir(parents=True, exist_ok=True)
+snooze_file.write_text(f"{until_ts}\n", encoding="utf-8")
+until_local = datetime.fromtimestamp(until_ts).strftime("%H:%M")
+label = int(minutes) if minutes.is_integer() else minutes
+print(f"Snoozed automatic Marginalia reviews for {label}m (until {until_local}). Run `marginalia wake` to resume.")
+PY
+}
+
+wake_reviews() {
+  if [[ -f "${SNOOZE_FILE}" ]]; then
+    rm -f "${SNOOZE_FILE}"
+    printf 'Automatic Marginalia reviews resumed.\n'
+  else
+    printf 'Automatic Marginalia reviews are already active.\n'
+  fi
 }
 
 doctor() {
@@ -281,6 +326,24 @@ doctor() {
   done
   if [[ "${wired}" != "true" ]]; then
     printf 'WARN claude settings: no Marginalia hook found (run `marginalia init --global`)\n'
+  fi
+
+  if [[ -f "${SNOOZE_FILE}" ]]; then
+    python3 - "${SNOOZE_FILE}" <<'PY'
+import sys, time
+from datetime import datetime
+from pathlib import Path
+
+p = Path(sys.argv[1])
+try:
+    until_ts = float(p.read_text(encoding="utf-8").strip())
+    rem = int(round((until_ts - time.time()) / 60))
+    if rem > 0:
+        until_local = datetime.fromtimestamp(until_ts).strftime("%H:%M")
+        print(f"INFO snooze: automatic reviews paused for ~{rem}m (until {until_local}); run `marginalia wake` to resume")
+except Exception:
+    pass
+PY
   fi
 
   if [[ "${ok}" != "true" ]]; then
@@ -409,6 +472,14 @@ case "${command}" in
     fi
 
     configure_claude_settings "${settings_path}" "${hook_mode}"
+    ;;
+  snooze)
+    shift
+    snooze_reviews "${1:-}"
+    ;;
+  wake)
+    shift
+    wake_reviews
     ;;
   doctor)
     shift

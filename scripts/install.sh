@@ -230,9 +230,10 @@ install_app() {
     fi
   fi
 
+  local backup=""
   if [[ -d "${target_app}" ]]; then
-    local backup="${target_app}.bak.$(date +%Y%m%d%H%M%S)"
-    log "Existing app found, moving to ${backup}"
+    backup="${target_app}.bak.$(date +%Y%m%d%H%M%S)"
+    log "Existing app found, staging rollback copy at ${backup}"
     if [[ -w "${target_parent}" ]]; then
       mv "${target_app}" "${backup}"
     else
@@ -242,11 +243,29 @@ install_app() {
 
   log "Installing ${APP_NAME}.app to ${APP_DIR}"
   if [[ -w "${target_parent}" ]]; then
-    ditto "${source_app}" "${target_app}"
-    xattr -dr com.apple.quarantine "${target_app}" 2>/dev/null || true
+    if ditto "${source_app}" "${target_app}"; then
+      xattr -dr com.apple.quarantine "${target_app}" 2>/dev/null || true
+      if [[ -n "${backup}" && -d "${backup}" ]]; then
+        rm -rf "${backup}"
+      fi
+    else
+      if [[ -n "${backup}" && -d "${backup}" ]]; then
+        mv "${backup}" "${target_app}" || true
+      fi
+      die "Failed to copy ${APP_NAME}.app to ${target_app}"
+    fi
   else
-    sudo ditto "${source_app}" "${target_app}"
-    sudo xattr -dr com.apple.quarantine "${target_app}" 2>/dev/null || true
+    if sudo ditto "${source_app}" "${target_app}"; then
+      sudo xattr -dr com.apple.quarantine "${target_app}" 2>/dev/null || true
+      if [[ -n "${backup}" && -d "${backup}" ]]; then
+        sudo rm -rf "${backup}"
+      fi
+    else
+      if [[ -n "${backup}" && -d "${backup}" ]]; then
+        sudo mv "${backup}" "${target_app}" || true
+      fi
+      die "Failed to copy ${APP_NAME}.app to ${target_app}"
+    fi
   fi
 }
 

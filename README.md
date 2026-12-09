@@ -1,56 +1,92 @@
+<p align="left">
+  <img src="docs/assets/logo.png" alt="Marginalia" width="64" height="64" />
+</p>
+
 # Marginalia
 
-Marginalia is a disposable macOS review app for agent-written drafts.
+Marginalia is a disposable macOS redline editor for agent-written drafts.
 
-It opens when a draft hits disk, lets you edit inline, captures short rationales only when they matter, then returns a clean bundle the agent can use immediately.
+When an agent writes a real draft, Marginalia opens a calm reading window. You edit the prose directly, attach short notes only where the reason matters, press `Esc`, and the app hands the agent a 7-file review bundle containing the exact final text, every diff, and each change-bound rationale.
 
 ![Marginalia desktop review surface](docs/assets/review-ui.png)
 
-_Desktop review surface: change rail, manuscript editor, and focused rationale column._
+_Three-pane review surface: changes rail, manuscript editor, and rationale column._
 
-## Why it exists
+## The redline loop
 
-The normal loop is lossy:
+```text
+  Agent writes draft (*-draft.md, draft.md, or <!-- REVIEW -->)
+        │
+        ▼
+  Marginalia opens on native macOS vibrancy chrome
+        │  • Edit inline (green insert, red delete, amber noted)
+        │  • Press ⌘/ to explain why an edit matters
+        │  • Press Esc when done
+        ▼
+  7-file bundle written to ~/.marginalia/bundles/<timestamp>_<name>/
+        │  • final.md (your exact words)
+        │  • summary_for_agent.md (grouped edits + rationales + session notes)
+        ▼
+  Agent reads summary_for_agent.md and revises from final.md
+```
 
-1. The agent writes a draft.
-2. You edit it somewhere else.
-3. You explain those edits back to the agent.
-4. The agent guesses what to repeat.
+## Why Marginalia exists
 
-Marginalia removes the translation step. Your edits become the feedback channel.
+Reviewing long-form writing in a chat box breaks down fast. You either retype paragraphs into chat instructions, or edit the file yourself and then write a second message explaining what you changed and why.
+
+Marginalia makes your inline edits the feedback channel. You fix the sentence once, add a five-word note with `⌘/` only if the agent needs the rule behind the change, and close the window.
+
+### How it differs from other review tools
+
+| Tool | Best for | What it returns to the agent | Where it falls short on prose |
+| --- | --- | --- | --- |
+| Chat back-and-forth | Quick directional nudges | Free-text instructions | Agent rewrites sentences you wanted left alone; high translation tax |
+| Git diff viewers | Inspecting code hunks | Raw line diffs | Read-only or line-oriented; noisy for paragraph edits and no rationale binding |
+| Terminal annotators (`plannotator-tui`, etc.) | Fast comments on replies, plans, or code diffs | Line comments and approve/reject | Built for commenting in place, not rewriting prose with live redlines |
+| **Marginalia** | **Deep prose editing on real drafts** | **Exact `final.md` + grouped diff + change-bound rationales (`summary_for_agent.md`)** | **Overkill for 10-line notes (which the hook ignores by default)** |
 
 ## What it does
 
-- Opens one markdown file in a native review window.
-- Shows a stable change rail, a manuscript editor, and a focused rationale surface.
-- Computes diffs from rendered plain text so edits read like editorial changes, not character noise.
-- Lets you add change-bound rationales with `⌘/` and session notes with `⌘G`.
-- Persists recovery snapshots and marks ambiguous note remaps as stale instead of silently moving them.
-- Writes a 7-file review bundle on close.
+- **Built for human eyes**: IBM Plex Sans, `68ch` editorial measure for prose, and dynamic expansion up to `940px` for wide GitHub Flavored Markdown (GFM) tables and code blocks.
+- **Quiet redline color system**: emerald green for insertions, crimson red with strikethrough for deletions, red-to-green pairs for replacements, warm amber for annotated spans, and quiet lilac reserved strictly for selection and the primary button. Both light and dark modes pass WCAG AA contrast.
+- **Native macOS vibrancy**: single-pass native macOS `NSVisualEffectView` on window chrome and sidebars, with an opaque, high-contrast manuscript sheet in the center.
+- **Unified Focus and sidebar controls**: left (`⌘\`) and right (`⌘⇧R`) toolbar toggles stay in sync with the `Review | Focus` segmented control (`⌘⇧F`). Closing both panels enters Focus; opening either returns to Review and remembers your layout.
+- **Durable rationales**: `⌘/` binds a short note to the exact edit or replacement group. If you keep editing and a note's target disappears, Marginalia marks it stale instead of silently moving it.
+- **Crash-safe snapshots**: autosaves in-progress edits, rationales, and notes so an accidental close offers Resume.
 
 ## Install
 
-macOS only. No Homebrew packages required.
+macOS only. Uses built-in `python3`; no Homebrew packages required.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/samay58/marginalia/main/scripts/install.sh | bash -s -- --with-claude --global
 ```
 
-This downloads the matching DMG for your Mac architecture, installs `Marginalia.app` (into `/Applications`, or `~/Applications` on non-admin Macs), puts `marginalia` on your `PATH`, and configures the Claude Code hook. Verify anytime with:
+This downloads the matching DMG for your Mac architecture, installs `Marginalia.app` into `/Applications` (or `~/Applications` on non-admin Macs), clears Gatekeeper quarantine, installs the `marginalia` CLI, and wires the Claude Code hook. Verify anytime:
 
 ```bash
 marginalia doctor
 ```
 
-## Hook setup
+## Smart triggers and zero-friction snooze
 
-Marginalia is designed to open only for drafts that deserve review, and never interrupt routine edits:
+Marginalia stays out of your way until a real draft hits disk:
 
-- **Long-form drafts**: a `Write` to `*-draft.md` with at least 400 words of prose (frontmatter, code fences, and HTML comments excluded; configurable via `MARGINALIA_MIN_WORDS`).
-- **Explicit opt-in**: any markdown file containing `<!-- REVIEW -->` (on `Write`, or newly inserted via `Edit`).
-- **Anti-loop protection**: routine `Edit` calls never spawn the app, a 30-minute per-file cooldown (`MARGINALIA_COOLDOWN_MINUTES`) prevents re-triggering while the agent applies your feedback, `<!-- NO-REVIEW -->` always suppresses review, and automatic `*-draft.md` matching skips `/tmp`, `scratchpad`, `_archive`, and hidden directories.
+- **Long-form drafts**: `Write` to `draft.md` or `*-draft.md` with at least 400 words of prose (frontmatter, code blocks, and HTML comments excluded; override with `MARGINALIA_MIN_WORDS`).
+- **Explicit opt-in**: any markdown file containing `<!-- REVIEW -->` (on `Write`, or newly added via `Edit`).
+- **Anti-loop guards**: routine `Edit` calls never spawn the app; a 30-minute per-file cooldown (`MARGINALIA_COOLDOWN_MINUTES`) stops re-opening while the agent applies your edits; `<!-- NO-REVIEW -->` always suppresses review; automatic draft matching skips `/tmp`, `scratchpad`, `_archive`, `.claude`, `.git`, and `node_modules`.
+- **Headless guard**: automatically skips when `MARGINALIA_DISABLE=1`, over SSH, in CI, or inside subagents (`CLAUDE_SUBAGENT` / `CODEX_SUBAGENT`).
+- **Quick-dismiss auto-snooze**: if Marginalia opens automatically and you press `Esc` within 8 seconds without editing, it pauses automatic popups for 45 minutes (`MARGINALIA_SNOOZE_MINUTES`). Explicit `<!-- REVIEW -->` and manual launches always bypass and clear snooze.
 
-Switch hook scope or mode anytime:
+Control snooze manually anytime:
+
+```bash
+marginalia snooze      # pause automatic popups for 45 minutes
+marginalia snooze 90   # pause for 90 minutes
+marginalia wake        # resume automatic popups immediately
+```
+
+Switch Claude Code hook scope or mode:
 
 ```bash
 marginalia init --global          # blocking (default)
@@ -58,7 +94,17 @@ marginalia init --global --async  # non-blocking, queued
 marginalia init --project         # current repo only
 ```
 
-If your CLI supports post-write hooks, call `marginalia open <file> --out <status-path>` and feed the resulting `summary_for_agent.md` back into the agent. See [docs/hooks.md](docs/hooks.md) for Claude/Codex adapter notes.
+## Multi-agent and Rex integration
+
+Marginalia talks to any agent CLI through one command:
+
+```bash
+marginalia open ./draft.md --out /tmp/marginalia.status.json
+```
+
+- **Claude Code**: handled automatically by `hooks/post-write.sh` (`PostToolUse` on `Write|Edit`).
+- **Codex and Gemini CLI**: call `marginalia open <file> --out <status-path>` in your post-write hook or shell wrapper and pass `<bundle_path>/summary_for_agent.md` back to the agent. See [docs/hooks.md](docs/hooks.md).
+- **Rex terminal**: bind `rex do redline [path=<file>]` to `⌃⌘M` to open the active pane's newest markdown file in Marginalia and paste the `summary_for_agent.md` handoff line back into Claude, Codex, or Antigravity when you press `Esc`.
 
 ## Usage
 
@@ -68,58 +114,62 @@ Open a file directly:
 marginalia open ./draft.md
 ```
 
-Open with explicit bundle and status output paths:
+Open with explicit bundle, status, and writing-rules paths:
 
 ```bash
 marginalia open ./draft.md \
   --bundle-dir ~/.marginalia/bundles \
-  --out /tmp/marginalia.status.json
-```
-
-Optional writing principles:
-
-```bash
-marginalia open ./draft.md --principles ~/WRITING.md
+  --out /tmp/marginalia.status.json \
+  --principles ~/WRITING.md
 ```
 
 ## Bundle contract
 
-Bundles are written to:
+Bundles are written to `~/.marginalia/bundles/[timestamp]_[filename]/` with 7 files:
 
-`~/.marginalia/bundles/[timestamp]_[filename]/`
-
-Each bundle contains:
-
-- `original.md`
-- `final.md`
-- `changes.json`
-- `annotations.json`
-- `changes.patch`
-- `provenance.json`
-- `summary_for_agent.md`
-
-`summary_for_agent.md` is the primary agent input. The other files exist for exactness, automation, and debugging.
-
-Current schema markers:
-
-- `changes.json.bundle_format_version = "3.1"`
-- `annotations.json.schema_version = "3.1"`
-- `provenance.json.schema_version = "1.1"`
+- `original.md`: draft before review
+- `final.md`: exact draft after your edits
+- `changes.json`: structured diff and review targets (`bundle_format_version = "3.1"`)
+- `annotations.json`: change-bound rationales (`schema_version = "3.1"`)
+- `changes.patch`: unified diff patch
+- `provenance.json`: session metadata and timing (`schema_version = "1.1"`)
+- `summary_for_agent.md`: primary agent input (session notes, grouped edits with rationales, and unexplained edits)
 
 ## Shortcuts
 
+### Navigate
+
 | Key | Action |
 | --- | --- |
-| Click an edit | Select it, in the text or the change list (`⌥`-click an insertion to select without moving the cursor) |
-| `⌘ [` / `⌘ ]` | Jump to previous / next edit |
-| `⌘ /` | Explain the selected edit, or the one nearest the cursor |
-| `⌘ ⇧ R` | Show or hide the rationale panel |
-| `⌘ G` | Session notes for the whole draft |
-| `⌘ ⇧ O` | References |
-| `⌘ O` | Open a different draft |
+| `⌘ ]` / `⌘ [` | Next / previous edit |
+| `⌘ 1` / `⌘ 2` / `⌘ 3` | Focus changes / draft / notes |
+| `↑` `↓` or `j` `k` + `↩` | Step changes in left sidebar, jump to draft |
+| Click / `⌥`-click | Select edit (`⌥`-click an insertion to select without moving the cursor) |
+
+### Annotate
+
+| Key | Action |
+| --- | --- |
+| `⌘ /` | Add or edit note on selected edit |
+| `⌘ G` | Open session notes for whole draft |
 | `⌘ Z` / `⌘ ⇧ Z` | Undo / redo |
-| `Esc` | Close the open panel; with nothing open, finish the review |
-| `⌘ Enter` | Finish the review and write the bundle |
+
+### View
+
+| Key | Action |
+| --- | --- |
+| `⌘ \` | Show or hide changes sidebar |
+| `⌘ ⇧ R` | Show or hide notes panel |
+| `⌘ ⇧ F` | Toggle Focus mode |
+| `⌘ ⇧ O` | Open reference files |
+
+### Session
+
+| Key | Action |
+| --- | --- |
+| `⌘ O` | Open another draft |
+| `⌘ ↩` | Finish review and write bundle |
+| `Esc` | Close open panel, or finish review |
 
 ## Development
 
@@ -129,11 +179,9 @@ pnpm tauri dev
 pnpm run verify
 ```
 
-Notes:
-
 - `pnpm dev` serves the marketing site.
 - `pnpm tauri dev` runs the desktop review app at `/review`.
-- `pnpm tauri:build:app` builds the `.app`.
+- `pnpm tauri:build:app` builds `Marginalia.app`.
 - `pnpm tauri:build:dmg` builds the DMG release artifact.
 
 ## Docs
@@ -141,6 +189,7 @@ Notes:
 - [docs/README.md](docs/README.md)
 - [docs/architecture.md](docs/architecture.md)
 - [docs/reliability.md](docs/reliability.md)
+- [docs/hooks.md](docs/hooks.md)
 - [docs/maintainers/release.md](docs/maintainers/release.md)
 
 ## License

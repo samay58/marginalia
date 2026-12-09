@@ -85,6 +85,8 @@
   /** @type {any} */
   let editorRef = $state(null);
   /** @type {any} */
+  let changeRailRef = $state(null);
+  /** @type {any} */
   let annotationColumnRef = $state(null);
   let selectedAnnotationId = $state(/** @type {string | null} */ (null));
   let reattachingAnnotationId = $state(/** @type {string | null} */ (null));
@@ -99,13 +101,33 @@
   let cliOutPath = '';
   let cliPrinciplesPath = '';
   let cliInitialPath = '';
-  /** Review shows the change list and rationale panel; focus shows only the manuscript. */
-  let viewMode = $state(/** @type {'review' | 'focus'} */ ('review'));
+  /** Panel state is the single source of truth; Focus mode derives from both panels being closed. */
+  let railOpen = $state(true);
   let rationaleOpen = $state(true);
+  let lastReviewPanels = { rail: true, rationale: true };
   let helpOpen = $state(false);
 
-  const showRail = $derived(viewMode === 'review');
-  const showRationale = $derived(viewMode === 'review' && rationaleOpen && !compactLayout);
+  const effectiveRationaleOpen = $derived(rationaleOpen && !compactLayout);
+  const viewMode = $derived(
+    /** @type {'review' | 'focus'} */ (!railOpen && !effectiveRationaleOpen ? 'focus' : 'review')
+  );
+  const showRail = $derived(railOpen);
+  const showRationale = $derived(effectiveRationaleOpen);
+
+  /** @param {'review' | 'focus'} nextMode */
+  function setViewMode(nextMode) {
+    if (nextMode === 'focus') {
+      if (railOpen || rationaleOpen) {
+        lastReviewPanels = { rail: railOpen, rationale: rationaleOpen };
+      }
+      railOpen = false;
+      rationaleOpen = false;
+      return;
+    }
+    const bothClosed = !lastReviewPanels.rail && !lastReviewPanels.rationale;
+    railOpen = bothClosed ? true : lastReviewPanels.rail || compactLayout;
+    rationaleOpen = bothClosed ? true : lastReviewPanels.rationale;
+  }
   const titleParts = $derived.by(() => {
     const path = $filePath || '';
     const segments = path.split('/').filter(Boolean);
@@ -160,17 +182,28 @@
   const REF_STORAGE_KEY = 'marginalia.references';
 
   const editCount = $derived.by(() => $visibleChanges?.length ?? 0);
-  const railGroups = $derived.by(() =>
-    $substantiveChangeGroups.map((group) => ({
-      ...group,
-      targetId:
-        $reviewTargets.find((target) =>
-          (group.changeIds || []).some((/** @type {string} */ changeId) =>
-            target.changeIds?.includes(changeId)
-          )
-        )?.id || null,
-    }))
-  );
+  const railGroups = $derived.by(() => {
+    const targetIdByChangeId = new Map();
+    for (const target of $reviewTargets) {
+      if (!target?.id || !Array.isArray(target.changeIds)) continue;
+      for (const changeId of target.changeIds) {
+        if (!targetIdByChangeId.has(changeId)) {
+          targetIdByChangeId.set(changeId, target.id);
+        }
+      }
+    }
+    return $substantiveChangeGroups.map((group) => {
+      let targetId = null;
+      for (const changeId of group.changeIds || []) {
+        const match = targetIdByChangeId.get(changeId);
+        if (match) {
+          targetId = match;
+          break;
+        }
+      }
+      return { ...group, targetId };
+    });
+  });
   const selectedAnnotationEntry = $derived.by(() => {
     if (selectedAnnotationId) {
       return $annotationEntries.find((entry) => entry.annotation.id === selectedAnnotationId) || null;
@@ -532,6 +565,15 @@ Open a lightweight review surface directly from the CLI session, capture edits +
 
     const init = async () => {
       updateLayoutMode();
+
+      try {
+        const glassEnabled = await invoke('is_glass_enabled');
+        if (glassEnabled) {
+          document.documentElement.classList.add('tauri-glass');
+        }
+      } catch {
+        // Fallback to solid surfaces when native glass is unavailable.
+      }
 
       // Check for CLI options and load initial document (or recovery prompt)
       try {
@@ -1119,14 +1161,26 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     } else if (key === '[') {
       event.preventDefault();
       stepChange(-1);
+    } else if (key === '\\') {
+      event.preventDefault();
+      railOpen = !railOpen;
+    } else if (event.shiftKey && key === 'f') {
+      event.preventDefault();
+      setViewMode(viewMode === 'focus' ? 'review' : 'focus');
+    } else if (key === '1' && !event.shiftKey && !event.altKey) {
+      event.preventDefault();
+      railOpen = true;
+      queueMicrotask(() => changeRailRef?.focus?.());
+    } else if (key === '2' && !event.shiftKey && !event.altKey) {
+      event.preventDefault();
+      editorRef?.focus?.();
+    } else if (key === '3' && !event.shiftKey && !event.altKey) {
+      event.preventDefault();
+      rationaleOpen = true;
+      queueMicrotask(() => annotationColumnRef?.focus?.());
     } else if (event.shiftKey && key === 'r') {
       event.preventDefault();
-      if (viewMode === 'focus') {
-        viewMode = 'review';
-        rationaleOpen = true;
-      } else {
-        rationaleOpen = !rationaleOpen;
-      }
+      rationaleOpen = !rationaleOpen;
     } else if (event.shiftKey && key === 'o') {
       event.preventDefault();
       toggleReferenceSurface();
@@ -1327,7 +1381,6 @@ Open a lightweight review surface directly from the CLI session, capture edits +
 
     // Avoid resetting in-progress typing if Cmd+/ is pressed while already composing for this edit.
     if (!compactLayout && composerOpen && $selectedChangeId === nearest.id) {
-      viewMode = 'review';
       rationaleOpen = true;
       focusAnnotationComposer();
       return;
@@ -1336,7 +1389,6 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     selectChange(nearest, { openPopover: compactLayout });
     if (compactLayout) return;
     // The composer lives in the rationale panel, so make sure it is on screen.
-    viewMode = 'review';
     rationaleOpen = true;
     handleStartCompose();
   }
@@ -1610,8 +1662,13 @@ Open a lightweight review surface directly from the CLI session, capture edits +
       title={titleParts.name}
       folder={titleParts.folder}
       mode={viewMode}
+      {railOpen}
+      rationaleOpen={effectiveRationaleOpen}
+      compact={compactLayout}
       {finishing}
-      onModeChange={(mode) => (viewMode = mode)}
+      onModeChange={setViewMode}
+      onToggleRail={() => (railOpen = !railOpen)}
+      onToggleRationale={() => (rationaleOpen = !rationaleOpen)}
       onHelp={() => (helpOpen = true)}
       onDone={handleDone}
     />
@@ -1632,6 +1689,7 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     <main class="desk">
       {#if showRail}
         <ChangeRail
+          bind:this={changeRailRef}
           changes={$substantiveChanges}
           groups={railGroups}
           trivialChanges={$trivialChanges}
@@ -1641,9 +1699,9 @@ Open a lightweight review surface directly from the CLI session, capture edits +
           annotationCount={$annotationEntries.length}
           selectedChangeId={$selectedChangeId}
           selectedTargetId={$selectedTargetId}
-          currentLine={$currentLine}
           onSelectChange={(change, x, y) => selectChange(change, { x, y, openPopover: compactLayout })}
           onSelectGroup={handleRailGroupSelect}
+          onJumpToEditor={() => editorRef?.focus?.()}
         />
       {/if}
 
@@ -1653,6 +1711,7 @@ Open a lightweight review surface directly from the CLI session, capture edits +
           initialContent={$editedContent}
           diffResult={$diffResult}
           annotationEntries={$annotationEntries}
+          annotatedChangeIds={$annotatedChangeIds}
           selectedAnnotationId={selectedAnnotationId}
           selectedChangeId={$selectedChangeId}
           onChange={handleContentChange}
@@ -1814,7 +1873,9 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     right: 0;
     bottom: var(--bottombar-h);
     width: min(480px, 44vw);
-    background: var(--surface);
+    background: var(--sheet-bg);
+    -webkit-backdrop-filter: blur(24px) saturate(1.5);
+    backdrop-filter: blur(24px) saturate(1.5);
     border-left: 1px solid var(--rule);
     box-shadow: var(--shadow-pop);
     z-index: calc(var(--z-drawer) + 1);
@@ -1848,9 +1909,13 @@ Open a lightweight review surface directly from the CLI session, capture edits +
     transform: translate(-50%, -50%);
     width: min(460px, calc(100vw - 48px));
     padding: var(--space-6);
-    border-radius: 12px;
-    background: var(--surface);
-    box-shadow: var(--shadow-pop);
+    border-radius: var(--radius-lg);
+    background: var(--sheet-bg);
+    -webkit-backdrop-filter: blur(28px) saturate(1.5);
+    backdrop-filter: blur(28px) saturate(1.5);
+    box-shadow:
+      inset 0 1px 0 var(--glass-specular),
+      var(--shadow-pop);
     z-index: calc(var(--z-modal) + 1);
     animation: modal-in var(--dur) var(--ease);
   }

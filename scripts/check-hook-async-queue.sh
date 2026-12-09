@@ -265,6 +265,111 @@ out="$(run_gate_payload "$(make_payload Write "${long_draft}")")"
 out="$(run_gate_payload "$(make_payload Edit "${long_draft}" "# Memo" "<!-- REVIEW -->\n# Memo")")"
 [[ -n "${out}" ]] || { echo "Edit adding <!-- REVIEW --> should trigger"; exit 1; }
 
+# 7. Exact basename `draft.md` (>=400 words) MUST trigger once.
+plain_draft="${prose_dir}/draft.md"
+python3 - "${plain_draft}" <<'PY'
+import sys
+words = " ".join(["clarity"] * 420)
+open(sys.argv[1], "w", encoding="utf-8").write(f"# Untitled Draft\n\n{words}\n")
+PY
+out="$(run_gate_payload "$(make_payload Write "${plain_draft}")")"
+[[ -n "${out}" ]] || { echo "draft.md (>=400 words) should trigger"; exit 1; }
+
+# 8. Quick-dismiss auto-snooze: closing an auto review in <=8s with changes_made=false snoozes subsequent auto drafts.
+quick_dismiss_bin="${tmp_dir}/fake-quick-dismiss"
+cat >"${quick_dismiss_bin}" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+out_path=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --out) out_path="${2:-}"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+cat > "${out_path}" <<JSON
+{
+  "status": "reviewed",
+  "changes_made": false,
+  "bundle_path": null,
+  "session_duration_seconds": 2
+}
+JSON
+EOF
+chmod +x "${quick_dismiss_bin}"
+
+dismiss_draft_a="${prose_dir}/dismiss-a-draft.md"
+dismiss_draft_b="${prose_dir}/dismiss-b-draft.md"
+python3 - "${dismiss_draft_a}" "${dismiss_draft_b}" <<'PY'
+import sys
+words = " ".join(["editor"] * 420)
+for p in sys.argv[1:]:
+    open(p, "w", encoding="utf-8").write(f"# Memo\n\n{words}\n")
+PY
+
+out="$(
+  printf '%s' "$(make_payload Write "${dismiss_draft_a}")" \
+    | MARGINALIA_QUEUE_DIR="${tmp_dir}/gate-queue" \
+      MARGINALIA_STATE_DIR="${gate_state}" \
+      MARGINALIA_BIN_OVERRIDE="${quick_dismiss_bin}" \
+      bash "${HOOK_PATH}"
+)"
+[[ "${out}" == *"auto-snoozed"* ]] || { echo "expected quick-dismiss auto-snooze notice, got: ${out}"; exit 1; }
+[[ -f "${gate_state}/snooze-until" ]] || { echo "expected snooze-until file to be written"; exit 1; }
+
+# Subsequent automatic draft during snooze must NOT trigger.
+out="$(run_gate_payload "$(make_payload Write "${dismiss_draft_b}")")"
+[[ -z "${out}" ]] || { echo "automatic draft should stay silent while snoozed"; exit 1; }
+
+# 9. Explicit <!-- REVIEW --> bypasses AND clears snooze.
+explicit_draft="${prose_dir}/explicit-bypass.md"
+printf '<!-- REVIEW -->\n# Explicit Check\n' > "${explicit_draft}"
+out="$(run_gate_payload "$(make_payload Write "${explicit_draft}")")"
+[[ -n "${out}" ]] || { echo "explicit <!-- REVIEW --> should bypass snooze"; exit 1; }
+[[ ! -f "${gate_state}/snooze-until" ]] || { echo "explicit <!-- REVIEW --> should clear snooze-until"; exit 1; }
+
+# 10. Headless / disable guards suppress launches.
+out="$(
+  printf '%s' "$(make_payload Write "${dismiss_draft_b}")" \
+    | MARGINALIA_DISABLE=1 \
+      MARGINALIA_QUEUE_DIR="${tmp_dir}/gate-queue" \
+      MARGINALIA_STATE_DIR="${gate_state}" \
+      MARGINALIA_BIN_OVERRIDE="${fake_bin}" \
+      MARGINALIA_FAKE_LOG="${gate_log}" \
+      bash "${HOOK_PATH}"
+)"
+[[ -z "${out}" ]] || { echo "MARGINALIA_DISABLE=1 should suppress trigger"; exit 1; }
+
+out="$(
+  printf '%s' "$(make_payload Write "${dismiss_draft_b}")" \
+    | SSH_CONNECTION="1.2.3.4 1234 5.6.7.8 22" \
+      MARGINALIA_ENFORCE_HEADLESS_GUARD=1 \
+      MARGINALIA_QUEUE_DIR="${tmp_dir}/gate-queue" \
+      MARGINALIA_STATE_DIR="${gate_state}" \
+      MARGINALIA_BIN_OVERRIDE="${fake_bin}" \
+      MARGINALIA_FAKE_LOG="${gate_log}" \
+      bash "${HOOK_PATH}"
+)"
+[[ -z "${out}" ]] || { echo "SSH headless guard should suppress trigger"; exit 1; }
+
+out="$(
+  printf '%s' "$(make_payload Write "${dismiss_draft_b}")" \
+    | CLAUDE_SUBAGENT=1 \
+      MARGINALIA_ENFORCE_HEADLESS_GUARD=1 \
+      MARGINALIA_QUEUE_DIR="${tmp_dir}/gate-queue" \
+      MARGINALIA_STATE_DIR="${gate_state}" \
+      MARGINALIA_BIN_OVERRIDE="${fake_bin}" \
+      MARGINALIA_FAKE_LOG="${gate_log}" \
+      bash "${HOOK_PATH}"
+)"
+[[ -z "${out}" ]] || { echo "CLAUDE_SUBAGENT guard should suppress trigger"; exit 1; }
+
+# 11. CLI snooze/wake commands write and remove the same snooze-until file.
+MARGINALIA_STATE_DIR="${gate_state}" bash "${CLI_PATH}" snooze 15 >/dev/null
+[[ -f "${gate_state}/snooze-until" ]] || { echo "marginalia snooze should create snooze-until"; exit 1; }
+MARGINALIA_STATE_DIR="${gate_state}" bash "${CLI_PATH}" wake >/dev/null
+[[ ! -f "${gate_state}/snooze-until" ]] || { echo "marginalia wake should remove snooze-until"; exit 1; }
+
 # Validate CLI init async/sync config writes expected hook shape without duplicates.
 hook_dir="${tmp_dir}/hooks"
 mkdir -p "${hook_dir}"

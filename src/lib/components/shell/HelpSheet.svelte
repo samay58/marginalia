@@ -1,5 +1,5 @@
 <script>
-  import { SHORTCUTS } from '$lib/review/keymap.js';
+  import { SHORTCUT_GROUPS } from '$lib/review/keymap.js';
 
   /** @type {{ open: boolean, onClose: () => void }} */
   let { open, onClose } = $props();
@@ -56,15 +56,24 @@
         <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
       </button>
     </header>
-    <dl>
-      {#each SHORTCUTS as shortcut}
-        <div class="row">
-          <dt>{shortcut.help}</dt>
-          <dd><kbd>{shortcut.keys}</kbd></dd>
-        </div>
+
+    <div class="groups">
+      {#each SHORTCUT_GROUPS as group (group.id)}
+        <section class="group" aria-labelledby={`shortcut-group-${group.id}`}>
+          <h3 id={`shortcut-group-${group.id}`}>{group.title}</h3>
+          <dl>
+            {#each group.items as shortcut (shortcut.id)}
+              <div class="row">
+                <dt>{shortcut.help}</dt>
+                <dd><kbd>{shortcut.keys}</kbd></dd>
+              </div>
+            {/each}
+          </dl>
+        </section>
       {/each}
-    </dl>
-    <p class="note">Click any edit to select it. ⌥-click an insertion to select without moving the cursor.</p>
+    </div>
+
+    <p class="note">Click an edit to jump there. ⌥-click an insertion to select without moving the cursor.</p>
   </div>
 {/if}
 
@@ -82,11 +91,15 @@
     top: 50%;
     left: 50%;
     transform: translate(-50%, -50%);
-    width: min(440px, calc(100vw - 48px));
+    width: min(560px, calc(100vw - 48px));
     padding: var(--space-5) var(--space-6) var(--space-6);
-    border-radius: 12px;
-    background: var(--surface);
-    box-shadow: var(--shadow-pop);
+    border-radius: var(--radius-lg);
+    background: var(--sheet-bg);
+    -webkit-backdrop-filter: blur(28px) saturate(1.5);
+    backdrop-filter: blur(28px) saturate(1.5);
+    box-shadow:
+      inset 0 1px 0 var(--glass-specular),
+      var(--shadow-pop);
     z-index: calc(var(--z-modal) + 1);
     animation: sheet-in var(--dur) var(--ease);
   }
@@ -99,7 +112,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin: 0 calc(-1 * var(--space-2)) var(--space-3) 0;
+    margin: 0 calc(-1 * var(--space-2)) var(--space-4) 0;
   }
 
   h2 {
@@ -108,16 +121,32 @@
     text-wrap: balance;
   }
 
+  .groups {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-5) var(--space-6);
+  }
+
+  .group h3 {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--ink-3);
+    margin-bottom: var(--space-2);
+  }
+
   dl {
     display: flex;
     flex-direction: column;
-    gap: var(--space-2);
+    gap: 7px;
   }
 
   .row {
     display: flex;
+    align-items: baseline;
     justify-content: space-between;
-    gap: var(--space-4);
+    gap: var(--space-3);
     font-size: var(--text-sm);
   }
 
@@ -125,15 +154,30 @@
     color: var(--ink-2);
   }
 
+  dd {
+    flex-shrink: 0;
+  }
+
   dd kbd {
-    font-size: var(--text-sm);
+    font-size: var(--text-xs);
+    font-weight: 500;
     color: var(--ink);
+    white-space: nowrap;
   }
 
   .note {
     margin-top: var(--space-5);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--rule);
     font-size: var(--text-xs);
     color: var(--ink-3);
+    text-wrap: pretty;
+  }
+
+  @media (max-width: 540px) {
+    .groups {
+      grid-template-columns: 1fr;
+    }
   }
 
   @keyframes fade {

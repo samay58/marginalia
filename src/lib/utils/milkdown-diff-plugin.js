@@ -19,10 +19,14 @@ const diffPluginKey = new PluginKey('marginalia-diff');
  * becoming part of the editable text flow.
  * @param {Change} change
  * @param {boolean} selected
+ * @param {boolean} annotated
  */
-function createDeletionWidget(change, selected = false) {
+function createDeletionWidget(change, selected = false, annotated = false) {
   const span = document.createElement('span');
-  span.className = selected ? 'struck selected' : 'struck';
+  const classes = ['struck'];
+  if (annotated) classes.push('annotated');
+  if (selected) classes.push('selected');
+  span.className = classes.join(' ');
   span.setAttribute('contenteditable', 'false');
   span.dataset.changeId = change.id;
   span.dataset.changeText = change.text;
@@ -40,8 +44,9 @@ function createDeletionWidget(change, selected = false) {
  * @param {TextMap} textMap
  * @param {DiffResult | null} diffResult
  * @param {string | null} selectedChangeId
+ * @param {Set<string>} annotatedChangeIds
  */
-function createDiffDecorations(doc, textMap, diffResult, selectedChangeId) {
+function createDiffDecorations(doc, textMap, diffResult, selectedChangeId, annotatedChangeIds) {
   if (!diffResult || !diffResult.changes || diffResult.changes.length === 0) {
     return DecorationSet.empty;
   }
@@ -70,9 +75,12 @@ function createDiffDecorations(doc, textMap, diffResult, selectedChangeId) {
       continue;
     }
 
+    const isSelected = selectedChangeId === change.id;
+    const isAnnotated = annotatedChangeIds?.has(change.id) || false;
+
     if (change.type === 'deletion') {
       decorations.push(
-        Decoration.widget(docPos, () => createDeletionWidget(change, selectedChangeId === change.id), {
+        Decoration.widget(docPos, () => createDeletionWidget(change, isSelected, isAnnotated), {
           side: -1,
           key: change.id,
           ignoreSelection: true,
@@ -96,9 +104,12 @@ function createDiffDecorations(doc, textMap, diffResult, selectedChangeId) {
       }
 
       if (endPos !== null && endPos > docPos) {
+        const classes = ['added'];
+        if (isAnnotated) classes.push('annotated');
+        if (isSelected) classes.push('selected');
         decorations.push(
           Decoration.inline(docPos, endPos, {
-            class: selectedChangeId === change.id ? 'added selected' : 'added',
+            class: classes.join(' '),
             'data-change-id': change.id,
             'data-change-text': change.text,
             'data-change-type': 'insertion',
@@ -116,8 +127,14 @@ function createDiffDecorations(doc, textMap, diffResult, selectedChangeId) {
  * @param {() => DiffResult | null} getDiffResult
  * @param {ChangeClickHandler} onClickChange
  * @param {() => string | null} [getSelectedChangeId]
+ * @param {() => Set<string>} [getAnnotatedChangeIds]
  */
-export function createDiffPlugin(getDiffResult, onClickChange, getSelectedChangeId = () => null) {
+export function createDiffPlugin(
+  getDiffResult,
+  onClickChange,
+  getSelectedChangeId = () => null,
+  getAnnotatedChangeIds = () => new Set()
+) {
   return $prose(() => {
     return new Plugin({
       key: diffPluginKey,
@@ -143,7 +160,13 @@ export function createDiffPlugin(getDiffResult, onClickChange, getSelectedChange
             if (decision.action === 'clear') {
               return DecorationSet.empty;
             }
-            return createDiffDecorations(newState.doc, textMap, diffResult, getSelectedChangeId());
+            return createDiffDecorations(
+              newState.doc,
+              textMap,
+              diffResult,
+              getSelectedChangeId(),
+              getAnnotatedChangeIds()
+            );
           }
           // Normal keystroke: cheaply map existing decoration positions
           if (tr.docChanged) {

@@ -5,18 +5,25 @@
 #
 # Trigger rules (default):
 # - Explicit opt-in: file contains `<!-- REVIEW -->` (on Write, or newly added on Edit)
-# - Long-form drafts: Write to `*-draft.md` with >= MARGINALIA_MIN_WORDS prose words (default 400)
+#   Explicit triggers always bypass and clear any active snooze.
+# - Long-form drafts: Write to `draft.md` or `*-draft.md` with >= MARGINALIA_MIN_WORDS prose words (default 400)
 #   excluding frontmatter, code blocks, and HTML comments
 # - Never triggers when file contains `<!-- NO-REVIEW -->`
 # - Never triggers on routine Edit calls (e.g. applying feedback) unless `<!-- REVIEW -->` was just added
-# - Skips /tmp, /scratchpad, /.claude, /.git, /node_modules, /_archive for automatic `*-draft.md` matches
+# - Skips /tmp, /scratchpad, /.claude, /.git, /node_modules, /_archive for automatic draft matches
+# - Skips headless/SSH/CI/subagent contexts and when MARGINALIA_DISABLE=1
 # - Per-file cooldown of MARGINALIA_COOLDOWN_MINUTES (default 30) so revisions do not respawn the app
+# - Quick-dismiss auto-snooze: closing an automatic review within MARGINALIA_QUICK_DISMISS_SECONDS (default 8)
+#   with no changes writes ${STATE_DIR}/snooze-until for MARGINALIA_SNOOZE_MINUTES (default 45)
 #
 # Optional env vars:
 # - MARGINALIA_REVIEW_MODE=sync|async
 # - MARGINALIA_REVIEW_REGEX='/(docs|drafts)/.*\.md$'  (overrides default word/path/cooldown gates)
 # - MARGINALIA_MIN_WORDS=400
 # - MARGINALIA_COOLDOWN_MINUTES=30
+# - MARGINALIA_QUICK_DISMISS_SECONDS=8
+# - MARGINALIA_SNOOZE_MINUTES=45
+# - MARGINALIA_DISABLE=1
 # - MARGINALIA_STATE_DIR=~/.local/state/marginalia
 # - MARGINALIA_QUEUE_DIR=/tmp/marginalia-review-queue
 # - MARGINALIA_QUEUE_POLL_SECONDS=0.25
@@ -31,6 +38,9 @@ REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REVIEW_MODE="${MARGINALIA_REVIEW_MODE:-sync}"
 QUEUE_DIR="${MARGINALIA_QUEUE_DIR:-/tmp/marginalia-review-queue}"
 STATE_DIR="${MARGINALIA_STATE_DIR:-${XDG_STATE_HOME:-${HOME}/.local/state}/marginalia}"
+SNOOZE_FILE="${STATE_DIR}/snooze-until"
+QUICK_DISMISS_SECONDS="${MARGINALIA_QUICK_DISMISS_SECONDS:-8}"
+SNOOZE_MINUTES="${MARGINALIA_SNOOZE_MINUTES:-45}"
 REQUESTS_DIR="${QUEUE_DIR}/requests"
 RUN_LOCK_DIR="${QUEUE_DIR}/run.lock"
 COUNTER_LOCK_DIR="${QUEUE_DIR}/counter.lock"
@@ -78,7 +88,10 @@ try:
     with open(path, "r", encoding="utf-8") as handle:
         data = json.load(handle)
     val = data.get(key)
-    print(default_val if val is None or val == "" else val)
+    if isinstance(val, bool):
+        print("true" if val else "false")
+    else:
+        print(default_val if val is None or val == "" else val)
 except Exception:
     print(default_val)
 PY
@@ -292,9 +305,9 @@ launch_and_wait() {
   exit 0
 }
 
-# Evaluate trigger rules, anti-frivolous gates, and cooldown in one pass.
-# Prints the resolved file_path on stdout when a review should launch, or nothing to skip.
-file_path="$(
+# Evaluate trigger rules, headless guard, snooze, anti-frivolous gates, and cooldown in one pass.
+# Prints "<trigger_kind>\t<file_path>" on stdout when a review should launch, or nothing to skip.
+gate_result="$(
   MARGINALIA_STATE_DIR="${STATE_DIR}" python3 -c '
 import hashlib
 import json
@@ -307,6 +320,17 @@ from pathlib import Path
 REVIEW_MARKER = "<!-- REVIEW -->"
 NO_REVIEW_MARKER = "<!-- NO-REVIEW -->"
 SKIP_PARTS = ("/_archive/", "/.claude/", "/.git/", "/node_modules/", "/scratchpad/", "/tmp/", "/private/tmp/")
+
+if os.environ.get("MARGINALIA_DISABLE") == "1":
+    raise SystemExit(0)
+
+enforce_headless = (not os.environ.get("MARGINALIA_BIN_OVERRIDE")) or (
+    os.environ.get("MARGINALIA_ENFORCE_HEADLESS_GUARD") == "1"
+)
+if enforce_headless:
+    headless_vars = ("SSH_CONNECTION", "SSH_TTY", "CLAUDE_SUBAGENT", "CODEX_SUBAGENT")
+    if os.environ.get("CI") in ("1", "true", "TRUE") or any(os.environ.get(v) for v in headless_vars):
+        raise SystemExit(0)
 
 raw = sys.stdin.read()
 if not raw.strip():
@@ -334,10 +358,13 @@ content = str(content)
 if NO_REVIEW_MARKER in content:
     raise SystemExit(0)
 
+state_dir = Path(os.environ.get("MARGINALIA_STATE_DIR") or (Path.home() / ".local/state/marginalia"))
+snooze_file = state_dir / "snooze-until"
+
 regex_override = os.environ.get("MARGINALIA_REVIEW_REGEX", "")
 if regex_override:
     if re.search(regex_override, file_path):
-        print(file_path)
+        print(f"explicit\t{file_path}")
     raise SystemExit(0)
 
 if not (file_path.endswith(".md") or file_path.endswith(".markdown")):
@@ -361,9 +388,10 @@ elif REVIEW_MARKER in content:
     explicit_opt_in = True
 
 should_review = False
+base_name = os.path.basename(file_path)
 if explicit_opt_in:
     should_review = True
-elif file_path.endswith("-draft.md"):
+elif base_name == "draft.md" or base_name.endswith("-draft.md"):
     if not any(part in file_path for part in SKIP_PARTS):
         try:
             min_words = int(os.environ.get("MARGINALIA_MIN_WORDS", "400"))
@@ -375,6 +403,21 @@ elif file_path.endswith("-draft.md"):
 if not should_review:
     raise SystemExit(0)
 
+# Global snooze suppresses automatic draft triggers; explicit <!-- REVIEW --> bypasses and clears it.
+if explicit_opt_in:
+    try:
+        snooze_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+elif snooze_file.exists():
+    try:
+        until_ts = float(snooze_file.read_text(encoding="utf-8").strip())
+        if time.time() < until_ts:
+            raise SystemExit(0)
+        snooze_file.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass
+
 # Enforce per-file cooldown unless disabled or explicitly opted in via Edit.
 try:
     cooldown_min = float(os.environ.get("MARGINALIA_COOLDOWN_MINUTES", "30"))
@@ -383,20 +426,27 @@ except ValueError:
 
 bypass_cooldown = (tool_name == "Edit" and explicit_opt_in) or cooldown_min <= 0
 if not bypass_cooldown:
-    state_root = Path(os.environ.get("MARGINALIA_STATE_DIR") or (Path.home() / ".local/state/marginalia")) / "cooldown"
-    stamp = state_root / hashlib.sha1(os.path.abspath(file_path).encode("utf-8")).hexdigest()
+    cooldown_root = state_dir / "cooldown"
+    stamp = cooldown_root / hashlib.sha1(os.path.abspath(file_path).encode("utf-8")).hexdigest()
     if stamp.exists() and (time.time() - stamp.stat().st_mtime) < cooldown_min * 60:
         raise SystemExit(0)
     try:
-        state_root.mkdir(parents=True, exist_ok=True)
+        cooldown_root.mkdir(parents=True, exist_ok=True)
         stamp.write_text(file_path, encoding="utf-8")
     except OSError:
         pass
 
-print(file_path)
+kind = "explicit" if explicit_opt_in else "auto"
+print(f"{kind}\t{file_path}")
 '
 )"
 
+if [[ -z "${gate_result}" ]]; then
+  exit 0
+fi
+
+trigger_kind="${gate_result%%	*}"
+file_path="${gate_result#*	}"
 if [[ -z "${file_path}" ]]; then
   exit 0
 fi
@@ -418,6 +468,8 @@ fi
 
 status="$(read_json_field "${status_file}" "status" "unknown")"
 bundle_path="$(read_json_field "${status_file}" "bundle_path" "")"
+changes_made="$(read_json_field "${status_file}" "changes_made" "false")"
+session_duration="$(read_json_field "${status_file}" "session_duration_seconds" "999")"
 
 mode_prefix=""
 if [[ "${REVIEW_MODE}" == "async" ]]; then
@@ -434,7 +486,30 @@ case "${status}" in
       summary_path="${bundle_path}/summary_for_agent.md"
       output_hook_response "${mode_prefix}${queue_note}User reviewed and provided feedback. Read ${summary_path} for revision guidance, then revise the draft accordingly."
     else
-      output_hook_response "${mode_prefix}${queue_note}User reviewed and approved the draft without changes. No revisions needed."
+      snoozed_note=""
+      if [[ "${trigger_kind}" == "auto" && "${changes_made}" == "false" ]]; then
+        snoozed_note="$(
+          python3 - "${SNOOZE_FILE}" "${session_duration}" "${QUICK_DISMISS_SECONDS}" "${SNOOZE_MINUTES}" <<'PY'
+import sys, time
+from pathlib import Path
+
+snooze_file = Path(sys.argv[1])
+try:
+    duration = float(sys.argv[2])
+    threshold = float(sys.argv[3])
+    minutes = float(sys.argv[4])
+except ValueError:
+    raise SystemExit(0)
+
+if minutes > 0 and threshold > 0 and duration <= threshold:
+    snooze_file.parent.mkdir(parents=True, exist_ok=True)
+    snooze_file.write_text(f"{int(time.time() + minutes * 60)}\n", encoding="utf-8")
+    label = int(minutes) if minutes.is_integer() else minutes
+    print(f" (auto-snoozed automatic reviews for {label}m)")
+PY
+        )"
+      fi
+      output_hook_response "${mode_prefix}${queue_note}User reviewed and approved the draft without changes${snoozed_note}. No revisions needed."
     fi
     ;;
   cancelled)
