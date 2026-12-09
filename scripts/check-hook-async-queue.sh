@@ -13,7 +13,6 @@ require_cmd() {
   fi
 }
 
-require_cmd jq
 require_cmd python3
 
 tmp_dir="$(mktemp -d)"
@@ -105,15 +104,24 @@ cat >"${draft_two}" <<'EOF'
 EOF
 
 payload_one="$(
-  jq -n --arg file_path "${draft_one}" --rawfile content "${draft_one}" \
-    '{tool_input:{file_path:$file_path,content:$content}}'
+  python3 - "${draft_one}" <<'PY'
+import json, sys
+from pathlib import Path
+p = sys.argv[1]
+print(json.dumps({"tool_input": {"file_path": p, "content": Path(p).read_text(encoding="utf-8")}}))
+PY
 )"
 payload_two="$(
-  jq -n --arg file_path "${draft_two}" --rawfile content "${draft_two}" \
-    '{tool_input:{file_path:$file_path,content:$content}}'
+  python3 - "${draft_two}" <<'PY'
+import json, sys
+from pathlib import Path
+p = sys.argv[1]
+print(json.dumps({"tool_input": {"file_path": p, "content": Path(p).read_text(encoding="utf-8")}}))
+PY
 )"
 
 queue_dir="${tmp_dir}/queue"
+state_dir="${tmp_dir}/state"
 out_one="${tmp_dir}/hook-output-1.json"
 out_two="${tmp_dir}/hook-output-2.json"
 
@@ -121,6 +129,7 @@ out_two="${tmp_dir}/hook-output-2.json"
   printf '%s' "${payload_one}" \
     | MARGINALIA_REVIEW_MODE=async \
       MARGINALIA_QUEUE_DIR="${queue_dir}" \
+      MARGINALIA_STATE_DIR="${state_dir}" \
       MARGINALIA_BIN_OVERRIDE="${fake_bin}" \
       MARGINALIA_FAKE_LOG="${fake_log}" \
       bash "${HOOK_PATH}" > "${out_one}"
@@ -133,6 +142,7 @@ sleep 0.1
   printf '%s' "${payload_two}" \
     | MARGINALIA_REVIEW_MODE=async \
       MARGINALIA_QUEUE_DIR="${queue_dir}" \
+      MARGINALIA_STATE_DIR="${state_dir}" \
       MARGINALIA_BIN_OVERRIDE="${fake_bin}" \
       MARGINALIA_FAKE_LOG="${fake_log}" \
       bash "${HOOK_PATH}" > "${out_two}"
@@ -142,10 +152,14 @@ pid_two=$!
 wait "${pid_one}"
 wait "${pid_two}"
 
-jq -e '.hookSpecificOutput.hookEventName == "PostToolUse"' "${out_one}" >/dev/null
-jq -e '.hookSpecificOutput.additionalContext | length > 0' "${out_one}" >/dev/null
-jq -e '.hookSpecificOutput.hookEventName == "PostToolUse"' "${out_two}" >/dev/null
-jq -e '.hookSpecificOutput.additionalContext | length > 0' "${out_two}" >/dev/null
+python3 - "${out_one}" "${out_two}" <<'PY'
+import json, sys
+for path in sys.argv[1:]:
+    data = json.load(open(path, encoding="utf-8"))
+    out = data.get("hookSpecificOutput") or {}
+    assert out.get("hookEventName") == "PostToolUse", f"bad event in {path}: {data}"
+    assert len(out.get("additionalContext") or "") > 0, f"empty context in {path}"
+PY
 
 python3 - "${fake_log}" <<'PY'
 import sys
@@ -178,6 +192,79 @@ if len([event for event in events if event[0] == "end"]) != 2:
     raise SystemExit("expected two end events in fake app log")
 PY
 
+# Validate non-frivolous gating: word floor, NO-REVIEW, routine Edit, cooldown, and Edit opt-in.
+gate_log="${tmp_dir}/gate-app.log"
+gate_state="${tmp_dir}/gate-state"
+prose_dir="${REPO_DIR}/.tmp-hook-test-$$"
+mkdir -p "${prose_dir}"
+trap 'rm -rf "${tmp_dir}" "${prose_dir}"' EXIT
+
+short_draft="${prose_dir}/short-draft.md"
+printf '# Short note\n\nOnly ten words here.\n' > "${short_draft}"
+
+long_draft="${prose_dir}/long-draft.md"
+python3 - "${long_draft}" <<'PY'
+import sys
+words = " ".join(["signal"] * 420)
+open(sys.argv[1], "w", encoding="utf-8").write(f"# Memo\n\n{words}\n")
+PY
+
+no_review_draft="${prose_dir}/suppressed-draft.md"
+python3 - "${no_review_draft}" <<'PY'
+import sys
+words = " ".join(["signal"] * 420)
+open(sys.argv[1], "w", encoding="utf-8").write(f"<!-- NO-REVIEW -->\n<!-- REVIEW -->\n# Memo\n\n{words}\n")
+PY
+
+run_gate_payload() {
+  local payload="$1"
+  printf '%s' "${payload}" \
+    | MARGINALIA_QUEUE_DIR="${tmp_dir}/gate-queue" \
+      MARGINALIA_STATE_DIR="${gate_state}" \
+      MARGINALIA_BIN_OVERRIDE="${fake_bin}" \
+      MARGINALIA_FAKE_LOG="${gate_log}" \
+      bash "${HOOK_PATH}"
+}
+
+make_payload() {
+  python3 - "$1" "$2" "${3:-}" "${4:-}" <<'PY'
+import json, sys
+from pathlib import Path
+tool_name, file_path, old_str, new_str = sys.argv[1:5]
+ti = {"file_path": file_path}
+if tool_name == "Edit":
+    ti["old_string"] = old_str
+    ti["new_string"] = new_str
+else:
+    ti["content"] = Path(file_path).read_text(encoding="utf-8")
+print(json.dumps({"tool_name": tool_name, "tool_input": ti}))
+PY
+}
+
+# 1. Short draft (<400 words) must NOT trigger.
+out="$(run_gate_payload "$(make_payload Write "${short_draft}")")"
+[[ -z "${out}" ]] || { echo "short draft should not trigger"; exit 1; }
+
+# 2. NO-REVIEW must suppress even long drafts with REVIEW marker.
+out="$(run_gate_payload "$(make_payload Write "${no_review_draft}")")"
+[[ -z "${out}" ]] || { echo "NO-REVIEW draft should not trigger"; exit 1; }
+
+# 3. Routine Edit on a long draft must NOT trigger.
+out="$(run_gate_payload "$(make_payload Edit "${long_draft}" "signal" "clarity")")"
+[[ -z "${out}" ]] || { echo "routine Edit should not trigger"; exit 1; }
+
+# 4. Write to long draft (>=400 words) MUST trigger once.
+out="$(run_gate_payload "$(make_payload Write "${long_draft}")")"
+[[ -n "${out}" ]] || { echo "long draft Write should trigger"; exit 1; }
+
+# 5. Immediate repeat Write to same file within cooldown must NOT trigger.
+out="$(run_gate_payload "$(make_payload Write "${long_draft}")")"
+[[ -z "${out}" ]] || { echo "repeat Write during cooldown should not trigger"; exit 1; }
+
+# 6. Edit that newly adds <!-- REVIEW --> MUST trigger even within cooldown.
+out="$(run_gate_payload "$(make_payload Edit "${long_draft}" "# Memo" "<!-- REVIEW -->\n# Memo")")"
+[[ -n "${out}" ]] || { echo "Edit adding <!-- REVIEW --> should trigger"; exit 1; }
+
 # Validate CLI init async/sync config writes expected hook shape without duplicates.
 hook_dir="${tmp_dir}/hooks"
 mkdir -p "${hook_dir}"
@@ -186,39 +273,23 @@ chmod +x "${hook_dir}/post-write.sh"
 settings_path="${tmp_dir}/settings.json"
 
 MARGINALIA_HOOK_DIR="${hook_dir}" bash "${CLI_PATH}" init --settings "${settings_path}" --async >/dev/null
-
-jq -e --arg hook_path "${hook_dir}/post-write.sh" '
-  [
-    .hooks.PostToolUse[] |
-    .hooks[] |
-    select((.command | contains("bash " + $hook_path)))
-  ] | length == 1
-' "${settings_path}" >/dev/null
-
-jq -e --arg hook_path "${hook_dir}/post-write.sh" '
-  [
-    .hooks.PostToolUse[] |
-    .hooks[] |
-    select(.command == ("MARGINALIA_REVIEW_MODE=async bash " + $hook_path) and .async == true)
-  ] | length == 1
-' "${settings_path}" >/dev/null
+python3 - "${settings_path}" "${hook_dir}/post-write.sh" <<'PY'
+import json, sys
+settings, hook = json.load(open(sys.argv[1])), sys.argv[2]
+matches = [h for e in settings["hooks"]["PostToolUse"] for h in e["hooks"] if hook in h.get("command", "")]
+assert len(matches) == 1, f"expected 1 async hook, got {matches}"
+assert matches[0].get("async") is True
+assert "MARGINALIA_REVIEW_MODE=async" in matches[0]["command"]
+PY
 
 MARGINALIA_HOOK_DIR="${hook_dir}" bash "${CLI_PATH}" init --settings "${settings_path}" --sync >/dev/null
-
-jq -e --arg hook_path "${hook_dir}/post-write.sh" '
-  [
-    .hooks.PostToolUse[] |
-    .hooks[] |
-    select(.command == ("bash " + $hook_path) and ((has("async") | not) or .async == false))
-  ] | length == 1
-' "${settings_path}" >/dev/null
-
-jq -e --arg hook_path "${hook_dir}/post-write.sh" '
-  [
-    .hooks.PostToolUse[] |
-    .hooks[] |
-    select((.command | contains("bash " + $hook_path)))
-  ] | length == 1
-' "${settings_path}" >/dev/null
+python3 - "${settings_path}" "${hook_dir}/post-write.sh" <<'PY'
+import json, sys
+settings, hook = json.load(open(sys.argv[1])), sys.argv[2]
+matches = [h for e in settings["hooks"]["PostToolUse"] for h in e["hooks"] if hook in h.get("command", "")]
+assert len(matches) == 1, f"expected 1 sync hook, got {matches}"
+assert not matches[0].get("async")
+assert "MARGINALIA_REVIEW_MODE=async" not in matches[0]["command"]
+PY
 
 echo "hook-async-queue: all checks passed"

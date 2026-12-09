@@ -2,13 +2,14 @@
 set -euo pipefail
 
 APP_NAME="Marginalia"
-APP_PATH="${MARGINALIA_APP_PATH:-/Applications/${APP_NAME}.app}"
+APP_PATH="${MARGINALIA_APP_PATH:-}"
 HOOK_DIR="${MARGINALIA_HOOK_DIR:-${HOME}/.marginalia/hooks}"
 HOOK_PATH="${HOOK_DIR}/post-write.sh"
 HOOK_MATCHER="${MARGINALIA_HOOK_MATCHER:-Write|Edit}"
 HOOK_MODE="${MARGINALIA_HOOK_MODE:-sync}"
 REPO="${MARGINALIA_REPO:-samay58/marginalia}"
 REF="${MARGINALIA_REF:-main}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
   cat <<'EOF'
@@ -17,12 +18,14 @@ Marginalia CLI
 Usage:
   marginalia open <file> [--bundle-dir DIR] [--out PATH] [--principles PATH]
   marginalia init [--project|--global|--settings PATH] [--sync|--async]
+  marginalia doctor
   marginalia smoke-test
 
 Notes:
   - "init" installs the Claude Code hook and writes a PostToolUse entry.
   - Use "--async" to configure non-blocking hook execution in Claude.
-    Marginalia reviews will be queued and delivered when done.
+    Marginalia reviews are queued and delivered when done.
+  - "doctor" checks that the app, hook, and Claude Code config are ready.
   - "smoke-test" runs the hook end-to-end (opens Marginalia and blocks).
   - Set MARGINALIA_APP_PATH to override the app location.
 EOF
@@ -39,14 +42,54 @@ require_cmd() {
   fi
 }
 
+resolve_app_path() {
+  if [[ -n "${APP_PATH}" && -d "${APP_PATH}" ]]; then
+    printf '%s\n' "${APP_PATH}"
+    return 0
+  fi
+  if [[ -d "/Applications/${APP_NAME}.app" ]]; then
+    printf '%s\n' "/Applications/${APP_NAME}.app"
+    return 0
+  fi
+  if [[ -d "${HOME}/Applications/${APP_NAME}.app" ]]; then
+    printf '%s\n' "${HOME}/Applications/${APP_NAME}.app"
+    return 0
+  fi
+  local local_app="${SCRIPT_DIR}/../src-tauri/target/release/bundle/macos/${APP_NAME}.app"
+  if [[ -d "${local_app}" ]]; then
+    printf '%s\n' "$(cd "${local_app}" && pwd)"
+    return 0
+  fi
+  return 1
+}
+
+resolve_abs_path() {
+  local raw="$1"
+  if [[ -z "${raw}" || "${raw}" == /* ]]; then
+    printf '%s\n' "${raw}"
+    return
+  fi
+  python3 - "${raw}" <<'PY'
+import os, sys
+print(os.path.abspath(sys.argv[1]))
+PY
+}
+
 ensure_hook_script() {
   if [[ -x "${HOOK_PATH}" ]]; then
     return
   fi
 
-  require_cmd curl
   mkdir -p "${HOOK_DIR}"
+  local sibling_hook="${SCRIPT_DIR}/../hooks/post-write.sh"
+  if [[ -f "${sibling_hook}" ]]; then
+    log "Installing hook from local repo to ${HOOK_PATH}"
+    cp "${sibling_hook}" "${HOOK_PATH}"
+    chmod +x "${HOOK_PATH}"
+    return
+  fi
 
+  require_cmd curl
   local source="${MARGINALIA_HOOK_SOURCE:-https://raw.githubusercontent.com/${REPO}/${REF}/hooks/post-write.sh}"
   log "Installing hook to ${HOOK_PATH}"
   curl -fsSL "${source}" -o "${HOOK_PATH}"
@@ -61,6 +104,7 @@ configure_claude_settings() {
   python3 - "${settings_path}" "${HOOK_PATH}" "${HOOK_MATCHER}" "${hook_mode}" <<'PY'
 import json
 import os
+import shlex
 import sys
 
 settings_path, hook_path, matcher, hook_mode = sys.argv[1:]
@@ -81,10 +125,11 @@ post_tool_use = hooks.get("PostToolUse") or []
 if not isinstance(post_tool_use, list):
     post_tool_use = [post_tool_use]
 
+quoted_hook = shlex.quote(hook_path)
 if hook_mode == "async":
-    command = f"MARGINALIA_REVIEW_MODE=async bash {hook_path}"
+    command = f"MARGINALIA_REVIEW_MODE=async bash {quoted_hook}"
 else:
-    command = f"bash {hook_path}"
+    command = f"bash {quoted_hook}"
 
 hook_entry = {
     "type": "command",
@@ -111,7 +156,7 @@ def references_marginalia_hook(existing):
         if hook.get("type") != "command":
             continue
         command_text = hook.get("command", "")
-        if f"bash {hook_path}" in command_text:
+        if hook_path in command_text or quoted_hook in command_text:
             return True
     return False
 
@@ -132,24 +177,117 @@ print(f"Wrote {settings_path}")
 PY
 }
 
+normalize_open_args() {
+  # macOS `open -W App.app --args ...` runs the app with CWD `/`, so resolve
+  # relative file paths before launching.
+  local normalized=()
+  local expect_path=false
+  local after_open=false
+
+  for arg in "$@"; do
+    if [[ "${expect_path}" == "true" ]]; then
+      normalized+=("$(resolve_abs_path "${arg}")")
+      expect_path=false
+      continue
+    fi
+    case "${arg}" in
+      open)
+        normalized+=("${arg}")
+        after_open=true
+        ;;
+      --out|--bundle-dir|--principles)
+        normalized+=("${arg}")
+        expect_path=true
+        ;;
+      --out=*|--bundle-dir=*|--principles=*)
+        local flag="${arg%%=*}"
+        local val="${arg#*=}"
+        normalized+=("${flag}=$(resolve_abs_path "${val}")")
+        ;;
+      -*)
+        normalized+=("${arg}")
+        ;;
+      *)
+        if [[ "${after_open}" == "true" ]]; then
+          normalized+=("$(resolve_abs_path "${arg}")")
+          after_open=false
+        else
+          normalized+=("${arg}")
+        fi
+        ;;
+    esac
+  done
+
+  printf '%s\0' "${normalized[@]}"
+}
+
 run_app() {
-  local app_binary="${APP_PATH}/Contents/MacOS/${APP_NAME}"
-  if [[ -d "${APP_PATH}" ]] && command -v open >/dev/null 2>&1; then
-    # Launch via LaunchServices so Dock/app icon and lifecycle behave like a normal macOS app.
-    exec open -W "${APP_PATH}" --args "$@"
+  local resolved_args=()
+  while IFS= read -r -d '' item; do
+    resolved_args+=("${item}")
+  done < <(normalize_open_args "$@")
+
+  local found_app=""
+  if found_app="$(resolve_app_path)"; then
+    local app_binary="${found_app}/Contents/MacOS/${APP_NAME}"
+    if command -v open >/dev/null 2>&1; then
+      # Launch via LaunchServices so Dock/app icon and lifecycle behave like a normal macOS app.
+      exec open -W "${found_app}" --args "${resolved_args[@]}"
+    fi
+    if [[ -x "${app_binary}" ]]; then
+      exec "${app_binary}" "${resolved_args[@]}"
+    fi
   fi
-  if [[ -x "${app_binary}" ]]; then
-    exec "${app_binary}" "$@"
-  fi
+
   if command -v open >/dev/null 2>&1; then
-    exec open -W -a "${APP_NAME}" --args "$@"
+    exec open -W -a "${APP_NAME}" --args "${resolved_args[@]}"
   fi
-  log "Marginalia app not found. Install it to ${APP_PATH} or set MARGINALIA_APP_PATH."
+  log "Marginalia app not found. Install it to /Applications or ~/Applications, or set MARGINALIA_APP_PATH."
   exit 1
 }
 
+doctor() {
+  local ok=true
+  local found_app=""
+  if found_app="$(resolve_app_path)"; then
+    printf 'OK   app: %s\n' "${found_app}"
+  else
+    printf 'MISS app: not found in /Applications or ~/Applications\n'
+    ok=false
+  fi
+
+  if command -v python3 >/dev/null 2>&1; then
+    printf 'OK   python3: %s\n' "$(command -v python3)"
+  else
+    printf 'MISS python3: required for hook and CLI setup\n'
+    ok=false
+  fi
+
+  if [[ -x "${HOOK_PATH}" ]]; then
+    printf 'OK   hook: %s\n' "${HOOK_PATH}"
+  else
+    printf 'MISS hook: %s (run `marginalia init --global`)\n' "${HOOK_PATH}"
+    ok=false
+  fi
+
+  local wired=false
+  for candidate in "$(pwd)/.claude/settings.json" "${HOME}/.claude/settings.json"; do
+    if [[ -f "${candidate}" ]] && grep -q "post-write.sh\|marginalia-gate.py" "${candidate}" 2>/dev/null; then
+      printf 'OK   claude settings: %s\n' "${candidate}"
+      wired=true
+    fi
+  done
+  if [[ "${wired}" != "true" ]]; then
+    printf 'WARN claude settings: no Marginalia hook found (run `marginalia init --global`)\n'
+  fi
+
+  if [[ "${ok}" != "true" ]]; then
+    exit 1
+  fi
+}
+
 smoke_test() {
-  require_cmd jq
+  require_cmd python3
   ensure_hook_script
 
   local tmp_file="/tmp/marginalia-smoke-$$-draft.md"
@@ -159,46 +297,55 @@ smoke_test() {
 <!-- REVIEW -->
 # Marginalia Smoke Test
 
-Change one word and/or add a General Note, then press Esc.
+Change one word or add a session note, then press Esc.
 EOF
 
   local payload
   payload="$(
-    jq -n --arg file_path "${tmp_file}" --rawfile content "${tmp_file}" \
-      '{tool_input:{file_path:$file_path,content:$content}}'
+    python3 - "${tmp_file}" <<'PY'
+import json, sys
+from pathlib import Path
+p = sys.argv[1]
+print(json.dumps({"tool_name": "Write", "tool_input": {"file_path": p, "content": Path(p).read_text(encoding="utf-8")}}))
+PY
   )"
 
   log "Launching Marginalia via hook for: ${tmp_file}"
   local hook_output
-  hook_output="$(printf '%s' "${payload}" | bash "${HOOK_PATH}")"
+  hook_output="$(printf '%s' "${payload}" | MARGINALIA_COOLDOWN_MINUTES=0 bash "${HOOK_PATH}")"
 
   printf '%s\n' "${hook_output}"
 
-  local event_name
-  event_name="$(printf '%s' "${hook_output}" | jq -r '.hookSpecificOutput.hookEventName // empty')"
-  if [[ "${event_name}" != "PostToolUse" ]]; then
-    log "Unexpected hook output (missing hookSpecificOutput.hookEventName=PostToolUse)"
-    exit 1
-  fi
+  python3 - "${hook_output}" <<'PY'
+import json, os, re, sys
 
-  local message
-  message="$(printf '%s' "${hook_output}" | jq -r '.hookSpecificOutput.additionalContext // empty')"
-  if [[ -z "${message}" ]]; then
-    log "Unexpected hook output (missing hookSpecificOutput.additionalContext)"
-    exit 1
-  fi
+raw = sys.argv[1]
+try:
+    data = json.loads(raw)
+except json.JSONDecodeError as exc:
+    sys.stderr.write(f"Invalid hook JSON: {exc}\n")
+    raise SystemExit(1)
 
-  local summary_path
-  summary_path="$(printf '%s' "${message}" | sed -nE 's/.*Read ([^ ]+summary_for_agent\.md).*/\1/p')"
-  if [[ -n "${summary_path}" ]]; then
-    if [[ ! -f "${summary_path}" ]]; then
-      log "Bundle summary not found: ${summary_path}"
-      exit 1
-    fi
-    log "OK: bundle summary exists at ${summary_path}"
-  else
-    log "OK: no bundle produced (likely no edits/notes/annotations)"
-  fi
+out = data.get("hookSpecificOutput") or {}
+if out.get("hookEventName") != "PostToolUse":
+    sys.stderr.write("Unexpected hook output (missing hookSpecificOutput.hookEventName=PostToolUse)\n")
+    raise SystemExit(1)
+
+msg = out.get("additionalContext") or ""
+if not msg:
+    sys.stderr.write("Unexpected hook output (missing hookSpecificOutput.additionalContext)\n")
+    raise SystemExit(1)
+
+match = re.search(r"Read (\S+summary_for_agent\.md)", msg)
+if match:
+    summary = match.group(1)
+    if not os.path.isfile(summary):
+        sys.stderr.write(f"Bundle summary not found: {summary}\n")
+        raise SystemExit(1)
+    sys.stderr.write(f"OK: bundle summary exists at {summary}\n")
+else:
+    sys.stderr.write("OK: no bundle produced (likely no edits/notes/annotations)\n")
+PY
 }
 
 command="${1:-}"
@@ -260,6 +407,10 @@ case "${command}" in
     fi
 
     configure_claude_settings "${settings_path}" "${hook_mode}"
+    ;;
+  doctor)
+    shift
+    doctor
     ;;
   smoke-test)
     shift

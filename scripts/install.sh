@@ -5,7 +5,11 @@ APP_NAME="Marginalia"
 REPO="${MARGINALIA_REPO:-samay58/marginalia}"
 REF="${MARGINALIA_REF:-}"
 DMG_URL="${MARGINALIA_DMG_URL:-}"
-APP_DIR="${MARGINALIA_APP_DIR:-/Applications}"
+APP_DIR="${MARGINALIA_APP_DIR:-}"
+APP_DIR_EXPLICIT=false
+if [[ -n "${APP_DIR}" ]]; then
+  APP_DIR_EXPLICIT=true
+fi
 BIN_DIR="${MARGINALIA_BIN_DIR:-}"
 HOOK_MATCHER="${MARGINALIA_HOOK_MATCHER:-Write|Edit}"
 HOOK_MODE="${MARGINALIA_HOOK_MODE:-sync}"
@@ -86,6 +90,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --app-dir)
       APP_DIR="${2:-}"
+      APP_DIR_EXPLICIT=true
       shift 2
       ;;
     --bin-dir)
@@ -149,19 +154,30 @@ PY
 fi
 
 if [[ -z "${DMG_URL}" ]]; then
+  HOST_ARCH="$(uname -m)"
   DMG_URL="$(
-    printf '%s' "${release_json}" | python3 - <<'PY' || true
+    printf '%s' "${release_json}" | python3 - "${HOST_ARCH}" <<'PY' || true
 import json
 import sys
 
+arch = sys.argv[1].lower()
 data = json.load(sys.stdin)
-for asset in data.get("assets", []):
-    name = asset.get("name", "")
-    url = asset.get("browser_download_url", "")
-    if name.lower().endswith(".dmg"):
-        print(url)
-        raise SystemExit(0)
-raise SystemExit(1)
+dmgs = [
+    (asset.get("name", ""), asset.get("browser_download_url", ""))
+    for asset in data.get("assets", [])
+    if asset.get("name", "").lower().endswith(".dmg") and asset.get("browser_download_url")
+]
+if not dmgs:
+    raise SystemExit(1)
+
+preferred = ("aarch64", "arm64") if arch in ("arm64", "aarch64") else ("x64", "x86_64", "amd64")
+for token in (*preferred, "universal"):
+    for name, url in dmgs:
+        if token in name.lower():
+            print(url)
+            raise SystemExit(0)
+
+print(dmgs[0][1])
 PY
   )"
 fi
@@ -189,6 +205,16 @@ fi
 
 install_app() {
   local source_app="$1"
+  if [[ -z "${APP_DIR}" ]]; then
+    if [[ -w "/Applications" ]]; then
+      APP_DIR="/Applications"
+    elif [[ -t 0 ]] && sudo -n true 2>/dev/null; then
+      APP_DIR="/Applications"
+    else
+      APP_DIR="${HOME}/Applications"
+    fi
+  fi
+
   local target_app="${APP_DIR}/$(basename "${source_app}")"
   local target_parent
   target_parent="$(dirname "${target_app}")"
@@ -214,8 +240,10 @@ install_app() {
   log "Installing ${APP_NAME}.app to ${APP_DIR}"
   if [[ -w "${target_parent}" ]]; then
     ditto "${source_app}" "${target_app}"
+    xattr -dr com.apple.quarantine "${target_app}" 2>/dev/null || true
   else
     sudo ditto "${source_app}" "${target_app}"
+    sudo xattr -dr com.apple.quarantine "${target_app}" 2>/dev/null || true
   fi
 }
 
@@ -223,7 +251,9 @@ install_cli() {
   local cli_url="https://raw.githubusercontent.com/${REPO}/${REF}/scripts/marginalia"
   local target_dir="${BIN_DIR}"
   if [[ -z "${target_dir}" ]]; then
-    if [[ -w "/usr/local/bin" ]]; then
+    if [[ -d "/opt/homebrew/bin" && -w "/opt/homebrew/bin" && ":${PATH}:" == *":/opt/homebrew/bin:"* ]]; then
+      target_dir="/opt/homebrew/bin"
+    elif [[ -d "/usr/local/bin" && -w "/usr/local/bin" && ":${PATH}:" == *":/usr/local/bin:"* ]]; then
       target_dir="/usr/local/bin"
     else
       target_dir="${HOME}/.local/bin"
@@ -231,11 +261,7 @@ install_cli() {
   fi
 
   if [[ ! -d "${target_dir}" ]]; then
-    if [[ -w "$(dirname "${target_dir}")" ]]; then
-      mkdir -p "${target_dir}"
-    else
-      sudo mkdir -p "${target_dir}"
-    fi
+    mkdir -p "${target_dir}" 2>/dev/null || sudo mkdir -p "${target_dir}"
   fi
 
   local target_cli="${target_dir}/marginalia"
@@ -251,8 +277,12 @@ install_cli() {
   fi
 
   if [[ ":${PATH}:" != *":${target_dir}:"* ]]; then
-    log "Add ${target_dir} to PATH to use the CLI:"
-    log "  export PATH=\"${target_dir}:\$PATH\""
+    local rc_file="${HOME}/.zshrc"
+    if [[ "${SHELL:-}" == *"/bash" ]]; then
+      rc_file="${HOME}/.bash_profile"
+    fi
+    log "Add ${target_dir} to your PATH:"
+    log "  echo 'export PATH=\"${target_dir}:\$PATH\"' >> ${rc_file} && source ${rc_file}"
   fi
 }
 
@@ -275,6 +305,7 @@ configure_claude_settings() {
   python3 - "${settings_path}" "${hook_path}" "${HOOK_MATCHER}" "${hook_mode}" <<'PY'
 import json
 import os
+import shlex
 import sys
 
 settings_path, hook_path, matcher, hook_mode = sys.argv[1:]
@@ -295,10 +326,11 @@ post_tool_use = hooks.get("PostToolUse") or []
 if not isinstance(post_tool_use, list):
     post_tool_use = [post_tool_use]
 
+quoted_hook = shlex.quote(hook_path)
 if hook_mode == "async":
-    command = f"MARGINALIA_REVIEW_MODE=async bash {hook_path}"
+    command = f"MARGINALIA_REVIEW_MODE=async bash {quoted_hook}"
 else:
-    command = f"bash {hook_path}"
+    command = f"bash {quoted_hook}"
 
 hook_entry = {
     "type": "command",
@@ -325,7 +357,7 @@ def references_marginalia_hook(existing):
         if hook.get("type") != "command":
             continue
         command_text = hook.get("command", "")
-        if f"bash {hook_path}" in command_text:
+        if hook_path in command_text or quoted_hook in command_text:
             return True
     return False
 

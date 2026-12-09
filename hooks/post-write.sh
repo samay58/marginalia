@@ -1,20 +1,23 @@
 #!/bin/bash
 # Marginalia Claude Code Hook
-# Supports sync and async review modes with single-instance queueing.
+# Supports sync and async review modes with single-instance queueing and
+# non-frivolous gating so Marginalia only opens for real drafts.
 #
-# Review mode:
-# - sync (default): hook blocks until review completes.
-# - async: intended for Claude hook entries with "async": true.
-#          Claude can continue while this hook finishes in background.
-#
-# Queue behavior:
-# - Every matching request is enqueued.
-# - Exactly one Marginalia review app instance runs at a time.
-# - Requests are processed in queue order.
+# Trigger rules (default):
+# - Explicit opt-in: file contains `<!-- REVIEW -->` (on Write, or newly added on Edit)
+# - Long-form drafts: Write to `*-draft.md` with >= MARGINALIA_MIN_WORDS prose words (default 400)
+#   excluding frontmatter, code blocks, and HTML comments
+# - Never triggers when file contains `<!-- NO-REVIEW -->`
+# - Never triggers on routine Edit calls (e.g. applying feedback) unless `<!-- REVIEW -->` was just added
+# - Skips /tmp, /scratchpad, /.claude, /.git, /node_modules, /_archive for automatic `*-draft.md` matches
+# - Per-file cooldown of MARGINALIA_COOLDOWN_MINUTES (default 30) so revisions do not respawn the app
 #
 # Optional env vars:
 # - MARGINALIA_REVIEW_MODE=sync|async
-# - MARGINALIA_REVIEW_REGEX='/(docs|drafts)/.*\\.md$'
+# - MARGINALIA_REVIEW_REGEX='/(docs|drafts)/.*\.md$'  (overrides default word/path/cooldown gates)
+# - MARGINALIA_MIN_WORDS=400
+# - MARGINALIA_COOLDOWN_MINUTES=30
+# - MARGINALIA_STATE_DIR=~/.local/state/marginalia
 # - MARGINALIA_QUEUE_DIR=/tmp/marginalia-review-queue
 # - MARGINALIA_QUEUE_POLL_SECONDS=0.25
 # - MARGINALIA_QUEUE_MAX_WAIT_SECONDS=7200
@@ -27,6 +30,7 @@ REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 REVIEW_MODE="${MARGINALIA_REVIEW_MODE:-sync}"
 QUEUE_DIR="${MARGINALIA_QUEUE_DIR:-/tmp/marginalia-review-queue}"
+STATE_DIR="${MARGINALIA_STATE_DIR:-${XDG_STATE_HOME:-${HOME}/.local/state}/marginalia}"
 REQUESTS_DIR="${QUEUE_DIR}/requests"
 RUN_LOCK_DIR="${QUEUE_DIR}/run.lock"
 COUNTER_LOCK_DIR="${QUEUE_DIR}/counter.lock"
@@ -48,8 +52,36 @@ esac
 
 output_hook_response() {
   local message="$1"
-  jq -Rn --arg msg "$message" \
-    '{hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext:$msg}}'
+  python3 - "${message}" <<'PY'
+import json
+import sys
+
+print(json.dumps({
+    "hookSpecificOutput": {
+        "hookEventName": "PostToolUse",
+        "additionalContext": sys.argv[1],
+    }
+}))
+PY
+}
+
+read_json_field() {
+  local file="$1"
+  local key="$2"
+  local default_val="${3:-}"
+  python3 - "${file}" "${key}" "${default_val}" <<'PY'
+import json
+import sys
+
+path, key, default_val = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    with open(path, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    val = data.get(key)
+    print(default_val if val is None or val == "" else val)
+except Exception:
+    print(default_val)
+PY
 }
 
 read_lock_owner_pid() {
@@ -209,6 +241,7 @@ launch_and_wait() {
   local local_release="${REPO_DIR}/src-tauri/target/release/marginalia"
   local local_debug="${REPO_DIR}/src-tauri/target/debug/marginalia"
   local local_app="${REPO_DIR}/src-tauri/target/release/bundle/macos/Marginalia.app"
+  local user_app="${HOME}/Applications/Marginalia.app"
   local configured_app="${MARGINALIA_APP_PATH:-/Applications/Marginalia.app}"
 
   if [[ -n "${MARGINALIA_BIN_OVERRIDE:-}" ]]; then
@@ -225,10 +258,16 @@ launch_and_wait() {
     return
   fi
 
+  if [[ -d "${user_app}" ]]; then
+    open -W "${user_app}" --args open "${file_path}" --out "${status_file}"
+    return
+  fi
+
   if [[ -d "${local_app}" ]]; then
     open -W "${local_app}" --args open "${file_path}" --out "${status_file}"
     return
   fi
+
   if [[ -d /Applications/Marginalia.app ]]; then
     open -W -a Marginalia --args open "${file_path}" --out "${status_file}"
     return
@@ -253,28 +292,112 @@ launch_and_wait() {
   exit 0
 }
 
-# Read input from stdin (Claude Code provides JSON with tool_input)
-input="$(cat)"
-file_path="$(echo "${input}" | jq -r '.tool_input.file_path // empty')"
-content="$(echo "${input}" | jq -r '.tool_input.content // empty')"
+# Evaluate trigger rules, anti-frivolous gates, and cooldown in one pass.
+# Prints the resolved file_path on stdout when a review should launch, or nothing to skip.
+file_path="$(
+  MARGINALIA_STATE_DIR="${STATE_DIR}" python3 -c '
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+REVIEW_MARKER = "<!-- REVIEW -->"
+NO_REVIEW_MARKER = "<!-- NO-REVIEW -->"
+SKIP_PARTS = ("/_archive/", "/.claude/", "/.git/", "/node_modules/", "/scratchpad/", "/tmp/", "/private/tmp/")
+
+raw = sys.stdin.read()
+if not raw.strip():
+    raise SystemExit(0)
+
+try:
+    event = json.loads(raw)
+except json.JSONDecodeError:
+    raise SystemExit(0)
+
+tool_name = str(event.get("tool_name") or "")
+tool_input = event.get("tool_input") or {}
+file_path = str(tool_input.get("file_path") or "")
+if not file_path:
+    raise SystemExit(0)
+
+content = tool_input.get("content")
+if content is None:
+    try:
+        content = Path(file_path).read_text(encoding="utf-8")
+    except OSError:
+        content = ""
+content = str(content)
+
+if NO_REVIEW_MARKER in content:
+    raise SystemExit(0)
+
+regex_override = os.environ.get("MARGINALIA_REVIEW_REGEX", "")
+if regex_override:
+    if re.search(regex_override, file_path):
+        print(file_path)
+    raise SystemExit(0)
+
+if not (file_path.endswith(".md") or file_path.endswith(".markdown")):
+    raise SystemExit(0)
+
+def prose_word_count(text: str) -> int:
+    text = re.sub(r"\A---\r?\n.*?\r?\n---\r?\n", "", text, flags=re.DOTALL)
+    text = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+    return len(re.findall(r"[A-Za-z0-9][\w'\''’-]*", text))
+
+explicit_opt_in = False
+if tool_name == "Edit":
+    new_str = str(tool_input.get("new_string") or "")
+    old_str = str(tool_input.get("old_string") or "")
+    if REVIEW_MARKER in new_str and REVIEW_MARKER not in old_str:
+        explicit_opt_in = True
+    else:
+        raise SystemExit(0)
+elif REVIEW_MARKER in content:
+    explicit_opt_in = True
+
+should_review = False
+if explicit_opt_in:
+    should_review = True
+elif file_path.endswith("-draft.md"):
+    if not any(part in file_path for part in SKIP_PARTS):
+        try:
+            min_words = int(os.environ.get("MARGINALIA_MIN_WORDS", "400"))
+        except ValueError:
+            min_words = 400
+        if prose_word_count(content) >= min_words:
+            should_review = True
+
+if not should_review:
+    raise SystemExit(0)
+
+# Enforce per-file cooldown unless disabled or explicitly opted in via Edit.
+try:
+    cooldown_min = float(os.environ.get("MARGINALIA_COOLDOWN_MINUTES", "30"))
+except ValueError:
+    cooldown_min = 30.0
+
+bypass_cooldown = (tool_name == "Edit" and explicit_opt_in) or cooldown_min <= 0
+if not bypass_cooldown:
+    state_root = Path(os.environ.get("MARGINALIA_STATE_DIR") or (Path.home() / ".local/state/marginalia")) / "cooldown"
+    stamp = state_root / hashlib.sha1(os.path.abspath(file_path).encode("utf-8")).hexdigest()
+    if stamp.exists() and (time.time() - stamp.stat().st_mtime) < cooldown_min * 60:
+        raise SystemExit(0)
+    try:
+        state_root.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(file_path, encoding="utf-8")
+    except OSError:
+        pass
+
+print(file_path)
+'
+)"
 
 if [[ -z "${file_path}" ]]; then
-  exit 0
-fi
-
-should_review=false
-if [[ -n "${MARGINALIA_REVIEW_REGEX:-}" ]]; then
-  if [[ "${file_path}" =~ ${MARGINALIA_REVIEW_REGEX} ]]; then
-    should_review=true
-  fi
-fi
-if [[ -n "${content}" && "${content}" == *"<!-- REVIEW -->"* ]]; then
-  should_review=true
-fi
-if [[ "${file_path}" == *-draft.md ]]; then
-  should_review=true
-fi
-if [[ "${should_review}" != true ]]; then
   exit 0
 fi
 
@@ -293,8 +416,8 @@ if [[ ! -f "${status_file}" ]]; then
   exit 0
 fi
 
-status="$(jq -r '.status // "unknown"' "${status_file}" 2>/dev/null || echo "unknown")"
-bundle_path="$(jq -r '.bundle_path // ""' "${status_file}" 2>/dev/null || echo "")"
+status="$(read_json_field "${status_file}" "status" "unknown")"
+bundle_path="$(read_json_field "${status_file}" "bundle_path" "")"
 
 mode_prefix=""
 if [[ "${REVIEW_MODE}" == "async" ]]; then
@@ -318,7 +441,7 @@ case "${status}" in
     output_hook_response "${mode_prefix}${queue_note}User cancelled the review. Ask if they want to continue with the draft as-is or make changes."
     ;;
   error)
-    error_msg="$(jq -r '.error // "unknown error"' "${status_file}" 2>/dev/null || echo "unknown error")"
+    error_msg="$(read_json_field "${status_file}" "error" "unknown error")"
     output_hook_response "${mode_prefix}${queue_note}Review encountered an error: ${error_msg}. Ask the user how to proceed."
     ;;
   *)
