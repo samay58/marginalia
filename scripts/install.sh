@@ -129,25 +129,27 @@ cleanup() {
 trap cleanup EXIT
 
 fetch_release_json() {
+  local out_path="$1"
   local api_url="https://api.github.com/repos/${REPO}/releases/latest"
   if [[ -n "${REF}" ]]; then
     api_url="https://api.github.com/repos/${REPO}/releases/tags/${REF}"
   fi
-  curl -fsSL "${api_url}"
+  curl -fsSL "${api_url}" -o "${out_path}"
 }
 
-release_json=""
+release_json_path="${tmp_dir}/release.json"
 if [[ -z "${DMG_URL}" || -z "${REF}" ]]; then
-  release_json="$(fetch_release_json)"
+  fetch_release_json "${release_json_path}"
 fi
 
 if [[ -z "${REF}" ]]; then
   REF="$(
-    printf '%s' "${release_json}" | python3 - <<'PY'
+    python3 - "${release_json_path}" <<'PY'
 import json
 import sys
 
-data = json.load(sys.stdin)
+with open(sys.argv[1], "r", encoding="utf-8") as handle:
+    data = json.load(handle)
 print(data.get("tag_name", ""))
 PY
   )"
@@ -156,12 +158,13 @@ fi
 if [[ -z "${DMG_URL}" ]]; then
   HOST_ARCH="$(uname -m)"
   DMG_URL="$(
-    printf '%s' "${release_json}" | python3 - "${HOST_ARCH}" <<'PY' || true
+    python3 - "${release_json_path}" "${HOST_ARCH}" <<'PY' || true
 import json
 import sys
 
-arch = sys.argv[1].lower()
-data = json.load(sys.stdin)
+with open(sys.argv[1], "r", encoding="utf-8") as handle:
+    data = json.load(handle)
+arch = sys.argv[2].lower()
 dmgs = [
     (asset.get("name", ""), asset.get("browser_download_url", ""))
     for asset in data.get("assets", [])

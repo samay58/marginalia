@@ -292,4 +292,13 @@ assert not matches[0].get("async")
 assert "MARGINALIA_REVIEW_MODE=async" not in matches[0]["command"]
 PY
 
+# Regression guard: shell syntax + no piped stdin into python3 heredoc in scripts/hooks.
+bash -n "${HOOK_PATH}"
+bash -n "${CLI_PATH}"
+bash -n "${REPO_DIR}/scripts/install.sh"
+if grep -En '\|\s*python3\b.*<<' "${HOOK_PATH}" "${CLI_PATH}" "${REPO_DIR}/scripts/install.sh"; then
+  echo "Found piped stdin into python3 heredoc (heredoc overrides stdin)" >&2
+  exit 1
+fi
+
 echo "hook-async-queue: all checks passed"
